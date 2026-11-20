@@ -1,5 +1,6 @@
 import { unstable_cache } from "next/cache";
 import sql, { comConta, contaIdAtual } from "./db";
+import { buscarContaControladora } from "./contas-db";
 
 export interface EscritorioConfig {
   id: string;
@@ -196,7 +197,37 @@ function obterCacheada(contaId: string) {
 }
 
 export async function getEscritorioConfig(): Promise<EscritorioConfig> {
-  const contaId = await contaIdAtual();
+  // Único fallback do projeto pra resolução ambiente "vazia" (visitante sem
+  // cookie, sem bearer token, sem comConta override) — e só aqui. Toda outra
+  // função que usa contaIdAtual()/sql continua fechando o acesso (lançando
+  // ERRO_SEM_CONTA) de propósito; replicar esse fallback em qualquer outro
+  // lugar reabriria exatamente o vazamento entre contas que a Task 4
+  // existe pra evitar.
+  //
+  // É seguro especificamente aqui porque esta função só devolve
+  // marca/formatação PÚBLICA (logo, fontes, margens) — nunca dado de
+  // cliente/processo. A própria página de /login (e qualquer outra tela
+  // pública antes da autenticação) chama isto pra buscar a logo, e nesse
+  // momento não existe sessão nenhuma pra resolver uma conta — sem este
+  // fallback, a página de login em si quebra (500) pra todo visitante sem
+  // cookie, que é exatamente o estado normal de quem ainda não logou.
+  // Cair pra buscarContaControladora() aqui é a mesma regra que o login já
+  // segue hoje ("sem slug cai na controladora", ver loginAction) — um
+  // visitante anônimo ver a marca da conta controladora por padrão não tem
+  // consequência de confidencialidade, só estética, até a Task 6 trazer
+  // login por slug (e com ele, uma forma de resolver a marca certa antes
+  // do login também).
+  let contaId: string;
+  try {
+    contaId = await contaIdAtual();
+  } catch {
+    const controladora = await buscarContaControladora();
+    if (!controladora)
+      throw new Error(
+        "[escritorio-db] Nenhuma conta resolvida e nenhuma conta controladora configurada."
+      );
+    contaId = controladora.id;
+  }
   return obterCacheada(contaId)(contaId);
 }
 

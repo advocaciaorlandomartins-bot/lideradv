@@ -393,5 +393,15 @@ export async function rodarMigrations(): Promise<
       sql`ALTER TABLE modelos_documento ADD COLUMN IF NOT EXISTS beneficios_aplicaveis TEXT[]`
   );
 
+  // Usuário sintético de suporte (Task 11, provisionamento multi-conta):
+  // "entrar como" (Task 12) emite sessão pra esse usuário, nunca pra um
+  // membro real da equipe da firma — precisa de uma coluna própria pra
+  // nunca ser confundido com um usuário normal em nenhuma lista/filtro.
+  await run(
+    "usuarios.e_suporte",
+    () =>
+      sql`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS e_suporte BOOLEAN NOT NULL DEFAULT FALSE`
+  );
+
   return migrations;
 }

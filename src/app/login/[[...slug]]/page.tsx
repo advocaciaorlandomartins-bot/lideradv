@@ -20,7 +20,16 @@ const features = [
   },
 ];
 
-export default async function LoginPage() {
+export default async function LoginPage({
+  params,
+}: {
+  params: Promise<{ slug?: string[] }>;
+}) {
+  // Rota catch-all opcional: /login (conta controladora) e /login/<slug>
+  // (conta do escritório daquele slug) renderizam a mesma página — só o
+  // primeiro segmento importa, qualquer segmento extra é ignorado.
+  const { slug: slugSegments } = await params;
+  const slug = slugSegments?.[0] ?? "";
   const { logoSrc } = await getBrandingSrcs();
   return (
     <div className="h-screen overflow-hidden flex flex-col lg:flex-row">
@@ -91,7 +100,7 @@ export default async function LoginPage() {
       {/* ── Right Form Panel ── */}
       <main className="login-form-panel flex flex-1 items-center justify-center p-8 lg:w-1/2 overflow-auto">
         <Suspense>
-          <LoginForm logoSrc={logoSrc} />
+          <LoginForm logoSrc={logoSrc} slug={slug} />
         </Suspense>
       </main>
     </div>

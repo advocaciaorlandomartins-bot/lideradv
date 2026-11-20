@@ -6,7 +6,13 @@ import Link from "next/link";
 import { loginAction, type LoginState } from "@/lib/auth-actions";
 import { EyeIcon, EyeOffIcon, SpinnerIcon } from "@/components/icons";
 
-export default function LoginForm({ logoSrc }: { logoSrc: string }) {
+export default function LoginForm({
+  logoSrc,
+  slug,
+}: {
+  logoSrc: string;
+  slug?: string;
+}) {
   const [state, formAction, isPending] = useActionState<LoginState, FormData>(
     loginAction,
     null
@@ -40,6 +46,7 @@ export default function LoginForm({ logoSrc }: { logoSrc: string }) {
       </div>
 
       <form action={formAction} className="space-y-5" noValidate>
+        {slug && <input type="hidden" name="slug" value={slug} />}
         {redefinido && (
           <div
             role="status"

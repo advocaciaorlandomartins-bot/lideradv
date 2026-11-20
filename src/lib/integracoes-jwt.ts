@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 export interface IntegracoesTokenPayload {
   sub: string; // colaborador_id
   nome: string;
+  contaId: string;
   iss: string;
   iat: number;
   exp: number;

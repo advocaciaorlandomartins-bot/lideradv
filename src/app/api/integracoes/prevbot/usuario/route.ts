@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
-import sql from "@/lib/db";
+import sql, { comConta } from "@/lib/db";
+import { buscarContaPorApiKeyHash, type Conta } from "@/lib/contas-db";
+import { hashApiKey } from "@/lib/contas-crypto";
 import { resolvePermissoes } from "@/lib/permissoes";
 import type { SessionUser } from "@/lib/session";
 import { executarIris } from "@/lib/iris-engine";
@@ -23,20 +24,16 @@ export const maxDuration = 120;
 // mesmas ferramentas, mesmo prompt, mesmos dados.
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
+// A chave do PrevBot agora identifica a conta (escritório), não um único
+// segredo global em PREVBOT_API_KEY — mesma busca por hash que
+// /api/integracoes/auth/token usa. buscarContaPorApiKeyHash já filtra por
+// `ativo` (ver Task 3).
 
-function authOk(req: NextRequest): boolean {
+async function resolverConta(req: NextRequest): Promise<Conta | null> {
   const auth = req.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const expected = process.env.PREVBOT_API_KEY;
-  if (!expected || !token) return false;
-  try {
-    const a = Buffer.from(token);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
+  if (!token) return null;
+  return buscarContaPorApiKeyHash(hashApiKey(token));
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -54,7 +51,8 @@ const JANELA_CONTINUIDADE_MIN = 20;
 // telefone de quem mandou a mensagem no WhatsApp — só colaboradores ATIVOS
 // com usuário de login vinculado (mesma regra de resolverUsuario anterior).
 async function resolverSessionPorTelefone(
-  telefone?: string
+  telefone: string | undefined,
+  contaId: string
 ): Promise<SessionUser | null> {
   if (!telefone) return null;
   const tel = normalizarTelefoneBR(telefone);
@@ -89,13 +87,15 @@ async function resolverSessionPorTelefone(
       String(row.categoria),
       (row.permissoes as SessionUser["permissoes"] | null) ?? null
     ),
+    contaId,
   };
 }
 
 // ── POST /api/integracoes/prevbot/usuario ─────────────────────────────────────
 
 export async function POST(req: NextRequest) {
-  if (!authOk(req)) {
+  const conta = await resolverConta(req);
+  if (!conta) {
     return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
   }
 
@@ -137,102 +137,104 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const session = await resolverSessionPorTelefone(body.telefone);
-  if (!session) {
-    return NextResponse.json({
-      ok: false,
-      acao: "colaborador_nao_encontrado",
-      resposta:
-        "⚠️ Não encontrei um cadastro de colaborador com esse telefone no LiderAdv. Peça pra um administrador conferir o cadastro.",
-    });
-  }
+  return comConta(conta.id, async () => {
+    const session = await resolverSessionPorTelefone(body.telefone, conta.id);
+    if (!session) {
+      return NextResponse.json({
+        ok: false,
+        acao: "colaborador_nao_encontrado",
+        resposta:
+          "⚠️ Não encontrei um cadastro de colaborador com esse telefone no LiderAdv. Peça pra um administrador conferir o cadastro.",
+      });
+    }
 
-  if (await iaRateLimitExcedido(session.login)) {
-    return NextResponse.json({
-      ok: false,
-      acao: "limite_excedido",
-      resposta:
-        "⚠️ Muitas mensagens em pouco tempo — aguarde um pouco antes de mandar outra.",
-    });
-  }
+    if (await iaRateLimitExcedido(session.login)) {
+      return NextResponse.json({
+        ok: false,
+        acao: "limite_excedido",
+        resposta:
+          "⚠️ Muitas mensagens em pouco tempo — aguarde um pouco antes de mandar outra.",
+      });
+    }
 
-  if (!(await agentesEstaoAtivos())) {
-    return NextResponse.json({
-      ok: false,
-      acao: "agentes_pausados",
-      resposta:
-        "⚠️ Os agentes de IA estão pausados temporariamente. Fale com um administrador.",
-    });
-  }
+    if (!(await agentesEstaoAtivos())) {
+      return NextResponse.json({
+        ok: false,
+        acao: "agentes_pausados",
+        resposta:
+          "⚠️ Os agentes de IA estão pausados temporariamente. Fale com um administrador.",
+      });
+    }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let userContent: string | any[] = texto;
-  const anexosMeta: { nome: string; mimeType: string }[] = [];
-  const textoEfetivo =
-    texto || (arquivoBase64 ? "(arquivo anexado, sem texto)" : "");
-  if (arquivoBase64) {
-    userContent = [
-      ehPdf
-        ? {
-            type: "document",
-            source: {
-              type: "base64",
-              media_type: "application/pdf",
-              data: arquivoBase64,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let userContent: string | any[] = texto;
+    const anexosMeta: { nome: string; mimeType: string }[] = [];
+    const textoEfetivo =
+      texto || (arquivoBase64 ? "(arquivo anexado, sem texto)" : "");
+    if (arquivoBase64) {
+      userContent = [
+        ehPdf
+          ? {
+              type: "document",
+              source: {
+                type: "base64",
+                media_type: "application/pdf",
+                data: arquivoBase64,
+              },
+            }
+          : {
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: arquivoMimeType,
+                data: arquivoBase64,
+              },
             },
-          }
-        : {
-            type: "image",
-            source: {
-              type: "base64",
-              media_type: arquivoMimeType,
-              data: arquivoBase64,
-            },
-          },
-      {
-        type: "text",
-        text:
-          texto || "Analise este arquivo e me diga o que precisa ser feito.",
-      },
-    ];
-    anexosMeta.push({
-      nome: ehPdf ? "documento-whatsapp.pdf" : "imagem-whatsapp",
-      mimeType: arquivoMimeType,
-    });
-  }
+        {
+          type: "text",
+          text:
+            texto || "Analise este arquivo e me diga o que precisa ser feito.",
+        },
+      ];
+      anexosMeta.push({
+        nome: ehPdf ? "documento-whatsapp.pdf" : "imagem-whatsapp",
+        mimeType: arquivoMimeType,
+      });
+    }
 
-  const conversaIdInformado = await obterConversaRecente(
-    session.id,
-    JANELA_CONTINUIDADE_MIN
-  ).catch(() => null);
+    const conversaIdInformado = await obterConversaRecente(
+      session.id,
+      JANELA_CONTINUIDADE_MIN
+    ).catch(() => null);
 
-  try {
-    const resultado = await executarIris({
-      session,
-      text: textoEfetivo,
-      userContent,
-      anexosMeta,
-      anexosRequest: [], // sem URL de Blob — não salva automaticamente no arquivo do cliente
-      conversaIdInformado,
-      paginaCliente: null,
-      temPdf: ehPdf,
-      rotaUso: "whatsapp",
-    });
-    return NextResponse.json({
-      ok: true,
-      acao: "iris",
-      resposta: resultado.reply,
-    });
-  } catch (err) {
-    console.error(
-      "[prevbot/usuario] erro ao executar Íris:",
-      err instanceof Error ? err.message : String(err)
-    );
-    return NextResponse.json({
-      ok: false,
-      acao: "erro",
-      resposta:
-        "⚠️ Tive um problema pra processar sua mensagem agora. Tente de novo em instantes.",
-    });
-  }
+    try {
+      const resultado = await executarIris({
+        session,
+        text: textoEfetivo,
+        userContent,
+        anexosMeta,
+        anexosRequest: [], // sem URL de Blob — não salva automaticamente no arquivo do cliente
+        conversaIdInformado,
+        paginaCliente: null,
+        temPdf: ehPdf,
+        rotaUso: "whatsapp",
+      });
+      return NextResponse.json({
+        ok: true,
+        acao: "iris",
+        resposta: resultado.reply,
+      });
+    } catch (err) {
+      console.error(
+        "[prevbot/usuario] erro ao executar Íris:",
+        err instanceof Error ? err.message : String(err)
+      );
+      return NextResponse.json({
+        ok: false,
+        acao: "erro",
+        resposta:
+          "⚠️ Tive um problema pra processar sua mensagem agora. Tente de novo em instantes.",
+      });
+    }
+  });
 }

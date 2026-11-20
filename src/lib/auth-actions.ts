@@ -3,7 +3,8 @@
 import crypto from "crypto";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
-import sql from "./db";
+import sql, { comConta } from "./db";
+import { buscarContaControladora, buscarContaPorSlug } from "./contas-db";
 import { createSession, destroySession, getSession } from "./session";
 import { resolvePermissoes } from "./permissoes";
 import { logAction } from "./audit";
@@ -70,81 +71,101 @@ export async function loginAction(
     return { error: "Preencha o login e a senha para continuar." };
   }
 
-  const hdrs = await headers();
-  const ip =
-    hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    hdrs.get("x-real-ip") ||
-    null;
+  // Resolve a conta (escritório) ANTES de qualquer acesso a `sql` (ambient)
+  // — inclusive o rate limit abaixo, que já consulta o banco. Sem slug
+  // (caminho atual de /login, intocado até a Task 6 adicionar a rota com
+  // slug), sempre cai na conta controladora: o próprio Orlando. Erro
+  // genérico aqui — nunca revela se um slug existe, mesma postura que o
+  // restante desta função já tem para senha incorreta.
+  const slug = ((formData.get("slug") as string | null) ?? "")
+    .trim()
+    .toLowerCase();
+  const conta = slug
+    ? await buscarContaPorSlug(slug)
+    : await buscarContaControladora();
 
-  if (await loginRateLimitExcedido(login, ip)) {
-    return {
-      error: "Muitas tentativas de login. Tente novamente em alguns minutos.",
-    };
-  }
-
-  const rows = await sql`
-    SELECT id::text, login, nome, categoria, senha_hash, ativo, validade, permissoes
-    FROM usuarios
-    WHERE login = ${login}
-    LIMIT 1
-  `;
-
-  const user = rows[0];
-
-  if (!user) {
-    await registrarLoginFalho(login, ip);
+  if (!conta || !conta.ativo) {
     return { error: "Login ou senha incorretos." };
   }
-  if (!user.ativo)
-    return { error: "Usuário inativo. Contate o administrador." };
 
-  if (user.validade) {
-    const exp = new Date(String(user.validade));
-    exp.setHours(23, 59, 59, 999);
-    if (exp < new Date()) {
-      return { error: "Acesso expirado. Contate o administrador." };
+  return comConta(conta.id, async () => {
+    const hdrs = await headers();
+    const ip =
+      hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      hdrs.get("x-real-ip") ||
+      null;
+
+    if (await loginRateLimitExcedido(login, ip)) {
+      return {
+        error: "Muitas tentativas de login. Tente novamente em alguns minutos.",
+      };
     }
-  }
 
-  if (!verifyPassword(senha, String(user.senha_hash))) {
-    await registrarLoginFalho(login, ip);
-    return { error: "Login ou senha incorretos." };
-  }
+    const rows = await sql`
+      SELECT id::text, login, nome, categoria, senha_hash, ativo, validade, permissoes
+      FROM usuarios
+      WHERE login = ${login}
+      LIMIT 1
+    `;
 
-  // Migração transparente sha256 → scrypt no próximo login
-  const updates: Promise<unknown>[] = [
-    sql`UPDATE usuarios SET ultimo_acesso = NOW() WHERE id = ${String(user.id)}::uuid`,
-  ];
-  if (String(user.senha_hash).startsWith("sha256:")) {
-    updates.push(
-      sql`UPDATE usuarios SET senha_hash = ${hashPassword(senha)} WHERE id = ${String(user.id)}::uuid`
+    const user = rows[0];
+
+    if (!user) {
+      await registrarLoginFalho(login, ip);
+      return { error: "Login ou senha incorretos." };
+    }
+    if (!user.ativo)
+      return { error: "Usuário inativo. Contate o administrador." };
+
+    if (user.validade) {
+      const exp = new Date(String(user.validade));
+      exp.setHours(23, 59, 59, 999);
+      if (exp < new Date()) {
+        return { error: "Acesso expirado. Contate o administrador." };
+      }
+    }
+
+    if (!verifyPassword(senha, String(user.senha_hash))) {
+      await registrarLoginFalho(login, ip);
+      return { error: "Login ou senha incorretos." };
+    }
+
+    // Migração transparente sha256 → scrypt no próximo login
+    const updates: Promise<unknown>[] = [
+      sql`UPDATE usuarios SET ultimo_acesso = NOW() WHERE id = ${String(user.id)}::uuid`,
+    ];
+    if (String(user.senha_hash).startsWith("sha256:")) {
+      updates.push(
+        sql`UPDATE usuarios SET senha_hash = ${hashPassword(senha)} WHERE id = ${String(user.id)}::uuid`
+      );
+    }
+    await Promise.all(updates);
+
+    const permissoes = resolvePermissoes(
+      String(user.categoria),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (user.permissoes as any) ?? null
     );
-  }
-  await Promise.all(updates);
 
-  const permissoes = resolvePermissoes(
-    String(user.categoria),
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (user.permissoes as any) ?? null
-  );
+    await createSession({
+      id: String(user.id),
+      login: String(user.login),
+      nome: String(user.nome ?? user.login),
+      categoria: String(user.categoria),
+      permissoes,
+      contaId: conta.id,
+    });
 
-  await createSession({
-    id: String(user.id),
-    login: String(user.login),
-    nome: String(user.nome ?? user.login),
-    categoria: String(user.categoria),
-    permissoes,
+    await logAction({
+      acao: "login",
+      entidade: "usuario",
+      descricao: `Login realizado — ${login}`,
+      _login: login,
+      _cat: String(user.categoria),
+    });
+
+    redirect("/dashboard");
   });
-
-  await logAction({
-    acao: "login",
-    entidade: "usuario",
-    descricao: `Login realizado — ${login}`,
-    _login: login,
-    _cat: String(user.categoria),
-  });
-
-  redirect("/dashboard");
 }
 
 export async function logoutAction(): Promise<void> {

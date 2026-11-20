@@ -486,6 +486,19 @@ git add src/lib/escritorio-db.ts
 git commit -m "fix: getEscritorioConfig cai pra conta controladora sem sessão"
 ```
 
+- [ ] **Step 7 (added during Task 5's task review — real gap in the Step 5 fix's own stated scope): narrow the fallback's `catch` so it can't also swallow "session present but conta inactive".**
+
+Today `src/lib/db.ts` throws the exact same `Error(ERRO_SEM_CONTA)` message from 5 different sites (lines ~65/102/117/122/137 at review time): both "truly nothing to resolve from" (no override, no cookie, no bearer — `resolverContaAtual`'s final `throw` at the end of the function) AND "a cookie/bearer/override DID resolve to a contaId, but that conta is missing or `!ativo`". Step 5's `catch` in `escritorio-db.ts` can't tell these apart today, so it also falls back to the controlling conta's branding for the second case — meaning a deactivated firm's own (stale) session would silently see Orlando's logo instead of a clean failure. Low impact (branding only, every other `sql` call in that same request still fails closed), but it's broader than Step 5's own stated justification ("only when ambient resolution has nothing to go on").
+
+Fix, in `src/lib/db.ts`: add `export class ContaInvalidaOuInativaError extends Error {}`. Throw `new ContaInvalidaOuInativaError(ERRO_SEM_CONTA)` at every site where a contaId WAS found (override/cookie/bearer all resolved to _something_) but that conta turned out missing/inactive — i.e. every throw site except `resolverContaAtual`'s final fallback, which keeps throwing the plain `Error(ERRO_SEM_CONTA)` it already does today (nothing was presented at all). In `src/lib/escritorio-db.ts`'s `catch`, re-throw immediately if `e instanceof ContaInvalidaOuInativaError`; only fall back to the controlling conta for anything else.
+
+- [ ] **Step 8: Run `npx vitest run src/lib/db.test.ts` (must stay 9/9 — no behavior change for any existing test, just a more specific error type on already-covered paths) and re-verify Step 6's manual checks still pass**, then commit:
+
+```bash
+git add src/lib/db.ts src/lib/escritorio-db.ts
+git commit -m "fix: distingue conta inexistente/inativa de ausência de sessão no fallback"
+```
+
 ---
 
 ## Phase 3 — Bootstrap paths (login by slug, PrevBot integration token)

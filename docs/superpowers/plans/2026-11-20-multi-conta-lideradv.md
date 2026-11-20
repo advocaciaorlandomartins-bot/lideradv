@@ -900,6 +900,19 @@ git add src/lib/auth-actions.ts src/app/registro src/app/reset-senha src/compone
 git commit -m "fix: cadastro publico e recuperacao de senha resolvem conta por slug"
 ```
 
+- [ ] **Step 9 (added during Task 11's review — 3 cheap, real hardening gaps, all explicitly "worth fixing, not blocking" per the reviewer, fixed anyway rather than parked given how cheap each one is):**
+
+1. **TOCTOU window on every provisioning call, not just failures.** `criarConta` (Task 3) has no `ativo` in its `INSERT`, so the row is born `ativo=true` (the schema default) for the brief window between that `INSERT`'s commit and `route.ts`'s very next statement (`atualizarConta(..., {ativo:false})`). Low practical impact (no `usuarios` row exists yet, so nothing can log in during that window) but worth closing precisely: extend `criarConta`'s `dados` parameter with an optional `ativo?: boolean` (default `true` if omitted, so every OTHER existing caller — Task 5's one-off script — keeps working unchanged), have the `INSERT` use that value, and have `route.ts`'s `POST /api/contas-admin` pass `ativo: false` directly in the `criarConta` call instead of a separate follow-up `atualizarConta`.
+2. **Orphaned, untracked Neon branch on a `criarConta` DB-insert failure.** If `criarBranchParaConta` succeeds but the very next `criarConta` call then fails (slug race, control-DB hiccup), `route.ts`'s current catch around that call returns only `{error: "..."}`, with no `branchId`/slug — a real, billable Neon branch now exists with zero record anywhere in the system, unlike every other failure point in this same route (which does include `contaId`+`slug`+`detalhe`). Fix: add the already-known `branch.branchId` (and the attempted `slug`) to that one error response.
+3. **No rate limiting on `POST /api/contas-admin/login`.** Internet-exposed, checks a long random secret rather than a password, but cheap insurance is still cheap. Add a basic IP-based limiter mirroring the pattern PrevBot's own `admin.ts` already uses for its equivalent login route (`rateLimit({ windowMs: 15 * 60 * 1000, max: 5, ... })`) — check `src/lib/rate-limit.ts` first for a reusable non-tenant-scoped primitive before adding a new one from scratch.
+
+- [ ] **Step 10: Run the full suite (must stay green, same test count plus whatever covers the `criarConta` signature change), `tsc --noEmit` clean**, then commit:
+
+```bash
+git add src/lib/contas-db.ts src/lib/contas-db.test.ts src/app/api/contas-admin/route.ts src/app/api/contas-admin/login/route.ts
+git commit -m "fix: fecha janela de ativo=true, rastreia branch orfao, limita tentativas de login admin"
+```
+
 ---
 
 ### Task 12: "Entrar como" endpoint and minimal admin UI page

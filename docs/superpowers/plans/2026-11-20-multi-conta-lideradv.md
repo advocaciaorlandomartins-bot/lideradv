@@ -413,6 +413,32 @@ git add src/lib/db.ts src/lib/db.test.ts
 git commit -m "feat: sql resolve a conta certa por request (comConta + cookie/token)"
 ```
 
+- [ ] **Step 6 (added during task review — real gap, not anticipated in the design doc): fix `unstable_cache` call sites.**
+
+Review found 4 functions wrapping `sql` in Next's `unstable_cache` — `src/lib/escritorio-db.ts` (`getEscritorioConfig`), `src/lib/dashboard-db.ts` (two functions), `src/lib/gerenciador-db.ts` (one function). `unstable_cache`'s execution context forbids calling `cookies()` (Next.js throws), so the cookie-path branch of `sql`'s resolver breaks these on every call — and if any of them ever runs under a `comConta` override instead (a cron iteration, say), the override path has no such restriction, so it succeeds and writes conta A's rows into a cache entry keyed with no `contaId` at all — a real cross-conta leak the next request for conta B would silently read back.
+
+Fix, for each of the 4: resolve `const contaId = await contaIdAtual()` OUTSIDE the `unstable_cache`-wrapped function (in the exported wrapper that calls it), pass `contaId` as an argument to the inner cached function (Next.js folds call arguments into the cache key automatically — this alone fixes the leak), and wrap the inner function's own body in `comConta(contaId, async () => { ...existing sql calls... })` (this alone fixes the cookies()-inside-unstable_cache breakage). Also make each `tags` array per-conta (e.g. `[\`escritorio-config:${contaId}\`]`instead of the current static`["escritorio-config"]`), and update every `revalidateTag(...)`call site that invalidates these tags today (at minimum`escritorio-actions.ts`and the Íris "atualizar_escritorio" tool in`iris-tools.ts`for`escritorio-config`; find the equivalent write-sites for the `dashboard-db.ts`/`gerenciador-db.ts` tags the same way) so invalidation still fires correctly per-conta instead of either missing the real tag or over-invalidating every firm's cache at once.
+
+- [ ] **Step 7 (added during task review): audit every `after()` call site for the same `cookies()`-unavailability problem.**
+
+`src/lib/session.ts`'s `getSession()` calls `sql` inside `after()` during a Server Component render — confirmed broken the same way (`cookies()` throws inside `after()` during rendering, specifically; it's allowed inside `after()` from a Server Action). Fix it the same pattern as Step 6: capture `const contaId = await contaIdAtual()` before calling `after()`, wrap the callback body in `comConta(contaId, ...)`. There are 7 more files calling `sql` inside `after()` (`processo-full-actions`, `publicacoes-actions`, `iris-engine`, `controles-actions`, `contrato-parceria-actions`, `assinaturas-actions`, `cerebroJuridico`) — for each, determine whether that particular `after()` call happens during a Server Action (safe, `cookies()` works) or during rendering (unsafe, needs the same fix as session.ts). Fix whichever are unsafe; list the safe ones with why in the task report so the controller can ledger them instead of re-auditing later.
+
+- [ ] **Step 8 (added during task review): add the tests the first pass skipped.**
+
+None of the original 6 tests ever called `sql`/`sql.query` itself, so the client cache and the "conta A's query reaches conta A's client, never conta B's" guarantee were unexercised — the part of this file that matters most. Add: a test (mocking `neon` and `decifrar`) proving `comConta("A", () => sql\`...\`)`and`comConta("B", () => sql\`...\`)`reach two different mocked clients, and that resolving the same conta twice reuses one cached client (constructs it once, not twice). Add a bearer-token-path test (mirroring the existing cookie-path tests, but via the`headers()` mock) — today only the cookie path and the error/`comConta`paths are tested. While touching this file, also strengthen the existing concurrency test so it can't pass under a naive save/restore-global implementation by coincidence: have both`comConta`calls suspend at the same time (both on a short timer) before either reads`contaIdAtual()` again, not just one of them.
+
+- [ ] **Step 9: Run the full test file again, commit the fixes**
+
+Run: `npx vitest run src/lib/db.test.ts`
+Expected: PASS (now more than 6 tests)
+
+```bash
+git add src/lib/db.ts src/lib/db.test.ts src/lib/escritorio-db.ts src/lib/dashboard-db.ts src/lib/gerenciador-db.ts src/lib/session.ts
+git commit -m "fix: unstable_cache e after() resolvem conta antes de chamar sql"
+```
+
+(Add any other files touched by Step 7's audit to this commit's `git add` as needed.)
+
 ---
 
 ## Phase 2 — Cutover of Orlando's own account (must stay invisible to him)

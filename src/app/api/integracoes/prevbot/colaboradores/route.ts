@@ -1,22 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
-import sql from "@/lib/db";
+import sql, { comConta } from "@/lib/db";
+import { buscarContaPorApiKeyHash, type Conta } from "@/lib/contas-db";
+import { hashApiKey } from "@/lib/contas-crypto";
 
 export const dynamic = "force-dynamic";
 
-function authOk(req: NextRequest): boolean {
+// A chave do PrevBot agora identifica a conta (escritório), não um único
+// segredo global em PREVBOT_API_KEY — mesma busca por hash usada em todas as
+// outras rotas prevbot/*. buscarContaPorApiKeyHash já filtra por `ativo`.
+async function resolverConta(req: NextRequest): Promise<Conta | null> {
   const auth = req.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const expected = process.env.PREVBOT_API_KEY;
-  if (!expected || !token) return false;
-  try {
-    const a = Buffer.from(token);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
+  if (!token) return null;
+  return buscarContaPorApiKeyHash(hashApiKey(token));
 }
 
 // Remove tudo que não é dígito e normaliza para 11 ou 13 dígitos
@@ -36,36 +32,39 @@ function normalizarTelefone(tel: string): string {
  * (modo financeiro/agenda), em vez de cliente.
  */
 export async function GET(req: NextRequest) {
-  if (!authOk(req)) {
+  const conta = await resolverConta(req);
+  if (!conta) {
     return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
   }
 
-  const rows = await sql`
-    SELECT
-      col.id::text          AS colaborador_id,
-      col.nome,
-      col.telefone,
-      col.cargo,
-      u.id::text            AS usuario_id,
-      u.login               AS usuario_login,
-      u.categoria           AS usuario_categoria
-    FROM colaboradores col
-    INNER JOIN usuarios u ON u.colaborador_id = col.id AND u.ativo = true
-    WHERE col.status   = 'ativo'
-      AND col.telefone IS NOT NULL
-      AND col.telefone <> ''
-    ORDER BY col.nome
-  `;
+  return comConta(conta.id, async () => {
+    const rows = await sql`
+      SELECT
+        col.id::text          AS colaborador_id,
+        col.nome,
+        col.telefone,
+        col.cargo,
+        u.id::text            AS usuario_id,
+        u.login               AS usuario_login,
+        u.categoria           AS usuario_categoria
+      FROM colaboradores col
+      INNER JOIN usuarios u ON u.colaborador_id = col.id AND u.ativo = true
+      WHERE col.status   = 'ativo'
+        AND col.telefone IS NOT NULL
+        AND col.telefone <> ''
+      ORDER BY col.nome
+    `;
 
-  const colaboradores = rows.map((r) => ({
-    colaboradorId: String(r.colaborador_id),
-    nome: String(r.nome),
-    telefone: normalizarTelefone(String(r.telefone)),
-    cargo: String(r.cargo),
-    usuarioId: String(r.usuario_id),
-    usuarioLogin: String(r.usuario_login),
-    usuarioCategoria: String(r.usuario_categoria),
-  }));
+    const colaboradores = rows.map((r) => ({
+      colaboradorId: String(r.colaborador_id),
+      nome: String(r.nome),
+      telefone: normalizarTelefone(String(r.telefone)),
+      cargo: String(r.cargo),
+      usuarioId: String(r.usuario_id),
+      usuarioLogin: String(r.usuario_login),
+      usuarioCategoria: String(r.usuario_categoria),
+    }));
 
-  return NextResponse.json({ colaboradores });
+    return NextResponse.json({ colaboradores });
+  });
 }

@@ -1,8 +1,9 @@
 import "server-only";
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
 import { put } from "@vercel/blob";
-import sql from "@/lib/db";
+import sql, { comConta } from "@/lib/db";
+import { buscarContaPorApiKeyHash, type Conta } from "@/lib/contas-db";
+import { hashApiKey } from "@/lib/contas-crypto";
 import {
   adicionarCidsCliente,
   adicionarPrevbotTriagem,
@@ -10,19 +11,14 @@ import {
 
 export const dynamic = "force-dynamic";
 
-function authOk(req: NextRequest): boolean {
+// A chave do PrevBot agora identifica a conta (escritório), não um único
+// segredo global em PREVBOT_API_KEY — mesma busca por hash usada em todas as
+// outras rotas prevbot/*. buscarContaPorApiKeyHash já filtra por `ativo`.
+async function resolverConta(req: NextRequest): Promise<Conta | null> {
   const auth = req.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const expected = process.env.PREVBOT_API_KEY;
-  if (!expected || !token) return false;
-  try {
-    const a = Buffer.from(token);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
+  if (!token) return null;
+  return buscarContaPorApiKeyHash(hashApiKey(token));
 }
 
 function normalizarTelefone(tel: string): string {
@@ -144,125 +140,128 @@ async function resolverCliente(
 // (ligado a este documento) e o resumo em clients.prevbot_triagens, pra o
 // advogado abrir o caso já sabendo o que foi conversado.
 export async function POST(req: NextRequest) {
-  if (!authOk(req)) {
+  const conta = await resolverConta(req);
+  if (!conta) {
     return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
   }
 
-  let body: Body;
-  try {
-    body = (await req.json()) as Body;
-  } catch {
-    return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
-  }
+  return comConta(conta.id, async () => {
+    let body: Body;
+    try {
+      body = (await req.json()) as Body;
+    } catch {
+      return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
+    }
 
-  if (!body.cpf && !body.prevbot_lead_id && !body.telefone) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "Informe ao menos um de: cpf, prevbot_lead_id, telefone.",
-      },
-      { status: 422 }
-    );
-  }
-  const ext = body.mime_type ? MIME_EXT[body.mime_type] : undefined;
-  if (!body.documento_base64 || !ext) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error:
-          "documento_base64 obrigatório; mime_type deve ser application/pdf, image/jpeg, image/png ou image/webp.",
-      },
-      { status: 422 }
-    );
-  }
-  if (!body.tipo_documento) {
-    return NextResponse.json(
-      { ok: false, error: "tipo_documento obrigatório." },
-      { status: 422 }
-    );
-  }
-
-  const bytes = Buffer.from(body.documento_base64, "base64");
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) {
-    return NextResponse.json(
-      { ok: false, error: "Documento vazio ou maior que 3MB." },
-      { status: 422 }
-    );
-  }
-
-  try {
-    const resolvido = await resolverCliente(body);
-    if ("error" in resolvido) {
+    if (!body.cpf && !body.prevbot_lead_id && !body.telefone) {
       return NextResponse.json(
-        { ok: false, error: resolvido.error },
+        {
+          ok: false,
+          error: "Informe ao menos um de: cpf, prevbot_lead_id, telefone.",
+        },
         { status: 422 }
       );
     }
-    const { clienteId } = resolvido;
+    const ext = body.mime_type ? MIME_EXT[body.mime_type] : undefined;
+    if (!body.documento_base64 || !ext) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "documento_base64 obrigatório; mime_type deve ser application/pdf, image/jpeg, image/png ou image/webp.",
+        },
+        { status: 422 }
+      );
+    }
+    if (!body.tipo_documento) {
+      return NextResponse.json(
+        { ok: false, error: "tipo_documento obrigatório." },
+        { status: 422 }
+      );
+    }
 
-    const nomeArquivo = (
-      body.nome_arquivo?.trim() || `${body.tipo_documento}.${ext}`
-    ).replace(/[/\\]/g, "-");
-    const blob = await put(
-      `documentos/clientes/${clienteId}/${nomeArquivo}`,
-      bytes,
-      {
-        access: "private",
-        contentType: body.mime_type,
-        token: process.env.BLOB_READ_WRITE_TOKEN,
-        addRandomSuffix: true,
+    const bytes = Buffer.from(body.documento_base64, "base64");
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) {
+      return NextResponse.json(
+        { ok: false, error: "Documento vazio ou maior que 3MB." },
+        { status: 422 }
+      );
+    }
+
+    try {
+      const resolvido = await resolverCliente(body);
+      if ("error" in resolvido) {
+        return NextResponse.json(
+          { ok: false, error: resolvido.error },
+          { status: 422 }
+        );
       }
-    );
+      const { clienteId } = resolvido;
 
-    const [documento] = await sql`
+      const nomeArquivo = (
+        body.nome_arquivo?.trim() || `${body.tipo_documento}.${ext}`
+      ).replace(/[/\\]/g, "-");
+      const blob = await put(
+        `documentos/clientes/${clienteId}/${nomeArquivo}`,
+        bytes,
+        {
+          access: "private",
+          contentType: body.mime_type,
+          token: process.env.BLOB_READ_WRITE_TOKEN,
+          addRandomSuffix: true,
+        }
+      );
+
+      const [documento] = await sql`
       INSERT INTO documentos (entity_type, entity_id, nome, tipo, tamanho, caminho, url)
       VALUES ('cliente', ${clienteId}::uuid, ${nomeArquivo}, ${body.mime_type}, ${bytes.byteLength}, ${blob.pathname}, ${blob.url})
       RETURNING id::text
     `;
-    const documentoId = String(documento.id);
+      const documentoId = String(documento.id);
 
-    const cidsBrutos =
-      body.cids && body.cids.length > 0
-        ? body.cids
-        : body.cid
-          ? extrairCids(body.cid)
-          : [];
-    if (cidsBrutos.length > 0) {
-      await adicionarCidsCliente(
-        clienteId,
-        cidsBrutos.map((cid) => ({
-          cid,
-          descricao: body.doenca_resumo ?? null,
-          medicoNome: null,
-          medicoCrm: null,
-          dataDocumento: new Date().toISOString().slice(0, 10),
-          documentoId,
-          origem: "prevbot" as const,
-        }))
+      const cidsBrutos =
+        body.cids && body.cids.length > 0
+          ? body.cids
+          : body.cid
+            ? extrairCids(body.cid)
+            : [];
+      if (cidsBrutos.length > 0) {
+        await adicionarCidsCliente(
+          clienteId,
+          cidsBrutos.map((cid) => ({
+            cid,
+            descricao: body.doenca_resumo ?? null,
+            medicoNome: null,
+            medicoCrm: null,
+            dataDocumento: new Date().toISOString().slice(0, 10),
+            documentoId,
+            origem: "prevbot" as const,
+          }))
+        );
+      }
+
+      await adicionarPrevbotTriagem(clienteId, {
+        tipoDocumento: body.tipo_documento ?? null,
+        cid: body.cid ?? (cidsBrutos.length > 0 ? cidsBrutos.join(", ") : null),
+        doencaResumo: body.doenca_resumo ?? null,
+        resumoConversa: body.resumo_conversa ?? null,
+        documentoId,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        client_id: clienteId,
+        documento_id: documentoId,
+      });
+    } catch (err) {
+      console.error(
+        "[prevbot/documento-cliente]",
+        err instanceof Error ? err.message : String(err)
+      );
+      return NextResponse.json(
+        { ok: false, error: "Erro interno ao salvar o documento." },
+        { status: 500 }
       );
     }
-
-    await adicionarPrevbotTriagem(clienteId, {
-      tipoDocumento: body.tipo_documento ?? null,
-      cid: body.cid ?? (cidsBrutos.length > 0 ? cidsBrutos.join(", ") : null),
-      doencaResumo: body.doenca_resumo ?? null,
-      resumoConversa: body.resumo_conversa ?? null,
-      documentoId,
-    });
-
-    return NextResponse.json({
-      ok: true,
-      client_id: clienteId,
-      documento_id: documentoId,
-    });
-  } catch (err) {
-    console.error(
-      "[prevbot/documento-cliente]",
-      err instanceof Error ? err.message : String(err)
-    );
-    return NextResponse.json(
-      { ok: false, error: "Erro interno ao salvar o documento." },
-      { status: 500 }
-    );
-  }
+  });
 }

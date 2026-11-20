@@ -1,27 +1,23 @@
 import "server-only";
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
-import sql from "@/lib/db";
+import sql, { comConta } from "@/lib/db";
+import { buscarContaPorApiKeyHash, type Conta } from "@/lib/contas-db";
+import { hashApiKey } from "@/lib/contas-crypto";
 import { criarCompromisso } from "@/lib/compromissos-db";
 import { agendarNotificacoesCompromisso } from "@/lib/lembretes";
 
 export const dynamic = "force-dynamic";
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
+// A chave do PrevBot agora identifica a conta (escritório), não um único
+// segredo global em PREVBOT_API_KEY — mesma busca por hash usada em todas as
+// outras rotas prevbot/*. buscarContaPorApiKeyHash já filtra por `ativo`.
 
-function authOk(req: NextRequest): boolean {
+async function resolverConta(req: NextRequest): Promise<Conta | null> {
   const auth = req.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const expected = process.env.PREVBOT_API_KEY;
-  if (!expected || !token) return false;
-  try {
-    const a = Buffer.from(token);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
+  if (!token) return null;
+  return buscarContaPorApiKeyHash(hashApiKey(token));
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -158,149 +154,152 @@ async function resolverAdmin(): Promise<
 // ── POST /api/integracoes/prevbot/agenda ──────────────────────────────────────
 
 export async function POST(req: NextRequest) {
-  if (!authOk(req)) {
+  const conta = await resolverConta(req);
+  if (!conta) {
     return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = (await req.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
-  }
-
-  // ── Campos obrigatórios ──
-  const titulo = String(body.titulo ?? "").trim();
-  const data = String(body.data ?? "").trim(); // YYYY-MM-DD
-  if (!titulo || !data || !/^\d{4}-\d{2}-\d{2}$/.test(data)) {
-    return NextResponse.json(
-      { error: "Campos obrigatórios: titulo (string) e data (YYYY-MM-DD)." },
-      { status: 400 }
-    );
-  }
-
-  // ── Campos opcionais ──
-  const horaInicio = String(body.hora_inicio ?? "").trim() || null;
-  const horaFim = String(body.hora_fim ?? "").trim() || null;
-  const tipoRaw = String(body.tipo ?? "outro")
-    .trim()
-    .toLowerCase();
-  const tipo = TIPOS_VALIDOS.has(tipoRaw) ? tipoRaw : "outro";
-  const clienteNomeRaw = String(body.cliente_nome ?? "").trim();
-  const clienteCpfRaw = String(body.cliente_cpf ?? "").trim();
-  const descricao = String(body.descricao ?? "").trim() || null;
-  // localLink: link de videochamada ou endereço físico
-  const localLink = String(body.local_link ?? body.link ?? "").trim() || null;
-
-  const cpfNorm = normalizarCpf(clienteCpfRaw);
-
-  try {
-    // ── Resolve responsável e dados do cliente ──
-    const resolvido = cpfNorm
-      ? await resolverResponsavel(cpfNorm, clienteNomeRaw)
-      : await resolverAdmin().then((admin) => ({
-          clienteId: null,
-          clienteNome: clienteNomeRaw || "Cliente",
-          clienteTelefone: null,
-          ...admin,
-        }));
-
-    const {
-      clienteId,
-      clienteNome,
-      clienteTelefone,
-      usuarioId,
-      usuarioLogin,
-      responsavelNome,
-      responsavelTelefone,
-    } = resolvido;
-
-    // ── Cria compromisso ──
-    const compromissoId = await criarCompromisso({
-      titulo,
-      tipo,
-      dataInicio: data,
-      horaInicio,
-      horaFim,
-      localLink,
-      descricao,
-      criadoPor: usuarioLogin,
-      clienteId,
-    });
-
-    // ── Notificações e controle (apenas para eventos futuros) ──
-    const dataEvento = new Date(data + "T12:00:00");
-    if (dataEvento > new Date()) {
-      const link = localLink?.startsWith("http") ? localLink : null;
-
-      await agendarNotificacoesCompromisso({
-        compromissoId,
-        titulo,
-        tipo,
-        dataEvento,
-        hora: horaInicio,
-        local: link ? null : localLink,
-        link,
-        colaborador: responsavelTelefone
-          ? { nome: responsavelNome, telefone: responsavelTelefone }
-          : null,
-        cliente:
-          clienteId && clienteTelefone
-            ? { id: clienteId, nome: clienteNome, telefone: clienteTelefone }
-            : null,
-      }).catch(() => null);
-
-      // Cria controle em Minhas Tarefas para o responsável
-      const tipoLabel: Record<string, string> = {
-        videochamada: "Videochamada",
-        reuniao: "Reunião",
-        fechamento: "Fechamento",
-        consulta: "Consulta",
-        outro: "Compromisso",
-      };
-      const descricaoControle = `${tipoLabel[tipo] ?? tipo}: ${titulo}${
-        clienteNome ? ` — ${clienteNome}` : ""
-      }`;
-
-      // tipo_demanda é varchar(20) de vocabulário fixo (Judicial/
-      // Extrajudicial/Consultiva) — usar o título livre do compromisso ali
-      // (como estava) derrubava o INSERT inteiro em silêncio sempre que o
-      // título passava de 20 caracteres, praticamente sempre.
-      await sql`
-        INSERT INTO controles
-          (tipo, data_evento, descricao, responsavel_id, cliente_id, prioridade)
-        VALUES
-          ('agenda',
-           ${data}::date,
-           ${descricaoControle},
-           ${usuarioId}::uuid,
-           ${clienteId ? sql`${clienteId}::uuid` : sql`NULL`},
-           'normal')
-      `.catch(() => null);
+  return comConta(conta.id, async () => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: "JSON inválido." }, { status: 400 });
     }
 
-    return NextResponse.json({
-      ok: true,
-      compromisso_id: compromissoId,
-      responsavel: {
-        login: usuarioLogin,
-        nome: responsavelNome,
-      },
-      cliente: {
-        id: clienteId,
-        nome: clienteNome,
-        cpf_buscado: cpfNorm || null,
-      },
-      notificacoes_agendadas: dataEvento > new Date(),
-    });
-  } catch (err) {
-    console.error(
-      "[prevbot/agenda]",
-      err instanceof Error ? err.message : String(err)
-    );
-    return NextResponse.json(
-      { error: "Erro interno ao criar compromisso." },
-      { status: 500 }
-    );
-  }
+    // ── Campos obrigatórios ──
+    const titulo = String(body.titulo ?? "").trim();
+    const data = String(body.data ?? "").trim(); // YYYY-MM-DD
+    if (!titulo || !data || !/^\d{4}-\d{2}-\d{2}$/.test(data)) {
+      return NextResponse.json(
+        { error: "Campos obrigatórios: titulo (string) e data (YYYY-MM-DD)." },
+        { status: 400 }
+      );
+    }
+
+    // ── Campos opcionais ──
+    const horaInicio = String(body.hora_inicio ?? "").trim() || null;
+    const horaFim = String(body.hora_fim ?? "").trim() || null;
+    const tipoRaw = String(body.tipo ?? "outro")
+      .trim()
+      .toLowerCase();
+    const tipo = TIPOS_VALIDOS.has(tipoRaw) ? tipoRaw : "outro";
+    const clienteNomeRaw = String(body.cliente_nome ?? "").trim();
+    const clienteCpfRaw = String(body.cliente_cpf ?? "").trim();
+    const descricao = String(body.descricao ?? "").trim() || null;
+    // localLink: link de videochamada ou endereço físico
+    const localLink = String(body.local_link ?? body.link ?? "").trim() || null;
+
+    const cpfNorm = normalizarCpf(clienteCpfRaw);
+
+    try {
+      // ── Resolve responsável e dados do cliente ──
+      const resolvido = cpfNorm
+        ? await resolverResponsavel(cpfNorm, clienteNomeRaw)
+        : await resolverAdmin().then((admin) => ({
+            clienteId: null,
+            clienteNome: clienteNomeRaw || "Cliente",
+            clienteTelefone: null,
+            ...admin,
+          }));
+
+      const {
+        clienteId,
+        clienteNome,
+        clienteTelefone,
+        usuarioId,
+        usuarioLogin,
+        responsavelNome,
+        responsavelTelefone,
+      } = resolvido;
+
+      // ── Cria compromisso ──
+      const compromissoId = await criarCompromisso({
+        titulo,
+        tipo,
+        dataInicio: data,
+        horaInicio,
+        horaFim,
+        localLink,
+        descricao,
+        criadoPor: usuarioLogin,
+        clienteId,
+      });
+
+      // ── Notificações e controle (apenas para eventos futuros) ──
+      const dataEvento = new Date(data + "T12:00:00");
+      if (dataEvento > new Date()) {
+        const link = localLink?.startsWith("http") ? localLink : null;
+
+        await agendarNotificacoesCompromisso({
+          compromissoId,
+          titulo,
+          tipo,
+          dataEvento,
+          hora: horaInicio,
+          local: link ? null : localLink,
+          link,
+          colaborador: responsavelTelefone
+            ? { nome: responsavelNome, telefone: responsavelTelefone }
+            : null,
+          cliente:
+            clienteId && clienteTelefone
+              ? { id: clienteId, nome: clienteNome, telefone: clienteTelefone }
+              : null,
+        }).catch(() => null);
+
+        // Cria controle em Minhas Tarefas para o responsável
+        const tipoLabel: Record<string, string> = {
+          videochamada: "Videochamada",
+          reuniao: "Reunião",
+          fechamento: "Fechamento",
+          consulta: "Consulta",
+          outro: "Compromisso",
+        };
+        const descricaoControle = `${tipoLabel[tipo] ?? tipo}: ${titulo}${
+          clienteNome ? ` — ${clienteNome}` : ""
+        }`;
+
+        // tipo_demanda é varchar(20) de vocabulário fixo (Judicial/
+        // Extrajudicial/Consultiva) — usar o título livre do compromisso ali
+        // (como estava) derrubava o INSERT inteiro em silêncio sempre que o
+        // título passava de 20 caracteres, praticamente sempre.
+        await sql`
+          INSERT INTO controles
+            (tipo, data_evento, descricao, responsavel_id, cliente_id, prioridade)
+          VALUES
+            ('agenda',
+             ${data}::date,
+             ${descricaoControle},
+             ${usuarioId}::uuid,
+             ${clienteId ? sql`${clienteId}::uuid` : sql`NULL`},
+             'normal')
+        `.catch(() => null);
+      }
+
+      return NextResponse.json({
+        ok: true,
+        compromisso_id: compromissoId,
+        responsavel: {
+          login: usuarioLogin,
+          nome: responsavelNome,
+        },
+        cliente: {
+          id: clienteId,
+          nome: clienteNome,
+          cpf_buscado: cpfNorm || null,
+        },
+        notificacoes_agendadas: dataEvento > new Date(),
+      });
+    } catch (err) {
+      console.error(
+        "[prevbot/agenda]",
+        err instanceof Error ? err.message : String(err)
+      );
+      return NextResponse.json(
+        { error: "Erro interno ao criar compromisso." },
+        { status: 500 }
+      );
+    }
+  });
 }

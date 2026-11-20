@@ -1,9 +1,9 @@
-import crypto from "crypto";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { after } from "next/server";
 import sql from "./db";
 import { resolvePermissoes, type Permissoes } from "./permissoes";
+import { signSessionCookie, verifySessionCookie } from "./session-cookie";
 
 // Antes, usuarios.ultimo_acesso só era atualizado no momento do login
 // (auth-actions.ts) — então "última atividade" na prática só mostrava
@@ -18,30 +18,22 @@ const THROTTLE_ULTIMO_ACESSO_MS = 60_000;
 const COOKIE = "adv_session";
 const MAX_AGE = 60 * 60 * 8; // 8 h
 
-function secret(): string {
-  const s = process.env.SESSION_SECRET;
-  if (!s) throw new Error("SESSION_SECRET não definida.");
-  return s;
-}
-
-function sign(payload: string): string {
-  return crypto.createHmac("sha256", secret()).update(payload).digest("hex");
-}
-
 export interface SessionUser {
   id: string;
   login: string;
   nome: string;
   categoria: string;
   permissoes: Permissoes;
+  contaId: string;
 }
 
-export async function createSession(user: SessionUser): Promise<void> {
-  const exp = Math.floor(Date.now() / 1000) + MAX_AGE;
-  const payload = Buffer.from(JSON.stringify({ ...user, exp })).toString(
-    "base64url"
+export async function createSession(
+  user: SessionUser & { contaId: string }
+): Promise<void> {
+  const token = signSessionCookie(
+    { id: user.id, login: user.login, contaId: user.contaId },
+    MAX_AGE
   );
-  const token = `${payload}.${sign(payload)}`;
   const jar = await cookies();
   jar.set(COOKIE, token, {
     httpOnly: true,
@@ -64,33 +56,9 @@ export const getSession = cache(
     const token = jar.get(COOKIE)?.value;
     if (!token) return null;
 
-    const dot = token.lastIndexOf(".");
-    if (dot === -1) return null;
-    const payload = token.slice(0, dot);
-    const sig = token.slice(dot + 1);
-
-    const expected = sign(payload);
-    const sigBuf = Buffer.from(sig, "hex");
-    const expectedBuf = Buffer.from(expected, "hex");
-    if (
-      sigBuf.length !== expectedBuf.length ||
-      !crypto.timingSafeEqual(sigBuf, expectedBuf)
-    ) {
-      return null;
-    }
-
-    let data: { id?: string; login?: string; exp?: number };
-    try {
-      data = JSON.parse(Buffer.from(payload, "base64url").toString());
-    } catch {
-      return null;
-    }
-    if (
-      typeof data.exp !== "number" ||
-      data.exp < Date.now() / 1000 ||
-      !data.id
-    )
-      return null;
+    const data = verifySessionCookie(token);
+    if (!data) return null;
+    const id = data.id;
 
     // O cookie assinado só prova QUEM é o usuário (autenticação) — categoria
     // e permissões sempre vêm frescas do banco a cada chamada, nunca do que
@@ -112,7 +80,7 @@ export const getSession = cache(
     // o mesmo contrato de retorno pros ~200 lugares que chamam getSession).
     async function buscarUsuario() {
       return sql`
-      SELECT nome, categoria, permissoes, ativo, ultimo_acesso FROM usuarios WHERE id = ${data.id}::uuid
+      SELECT nome, categoria, permissoes, ativo, ultimo_acesso FROM usuarios WHERE id = ${id}::uuid
     `;
     }
     let rows: Awaited<ReturnType<typeof buscarUsuario>>;
@@ -142,7 +110,7 @@ export const getSession = cache(
       : 0;
     if (Date.now() - ultimoAcessoMs > THROTTLE_ULTIMO_ACESSO_MS) {
       after(async () => {
-        await sql`UPDATE usuarios SET ultimo_acesso = NOW() WHERE id = ${data.id}::uuid`.catch(
+        await sql`UPDATE usuarios SET ultimo_acesso = NOW() WHERE id = ${id}::uuid`.catch(
           () => {}
         );
       });
@@ -151,6 +119,7 @@ export const getSession = cache(
     return {
       id: data.id,
       login: data.login ?? "",
+      contaId: data.contaId ?? "",
       nome: row.nome ?? data.login ?? "",
       categoria: row.categoria,
       // resolvePermissoes garante TODOS os módulos presentes (customizado

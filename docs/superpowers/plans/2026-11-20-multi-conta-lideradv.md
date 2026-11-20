@@ -675,6 +675,17 @@ git add src/app/api/cron/lembretes/route.ts src/app/api/cron/prazos/route.ts src
 git commit -m "fix: lembretes/prazos/prevbot-retries voltam a sinalizar falha agregada"
 ```
 
+- [ ] **Step 10 (widening Step 8's fix — same root cause confirmed present project-wide, not just in the 3 routes that happened to have an explicit try/catch-to-500 before): `legislacao-sync`, `publicacoes`, `alertas-colaborador`, `limpeza` end with the exact same unconditional `return NextResponse.json({ ok: true, contas: resultadosPorConta.map(...) })` — confirmed by reading each file directly. `paraCadaContaAtiva` catches a thrown error from ANY of these routes' per-conta callbacks the same way it does for the 3 already fixed (populates `r.erro`), so an uncaught exception during one conta's processing is silently absorbed into the `contas` array with no effect on the top-level `ok` or the HTTP status, in every one of these 4 routes too — the exact same loss of aggregate-failure visibility Step 8 fixed, just via Next's own default-500-on-uncaught-exception safety net being neutralized instead of an app-level try/catch.**
+
+Fix, identically, in these 4 files: after `paraCadaContaAtiva` returns, check `resultadosPorConta.some(r => r.erro)` (these 4 routes don't have their own internal `{error: ...}`-shaped soft-failure convention the way the Step 8 routes did — confirm this by reading each one; if one of them does, check that too, the same way Step 8 did) and return `ok:false` + HTTP 500 when true, keeping the full per-conta `contas` array in the body. Also check `atualizacoes-legais`'s scheduled (`CRON_SECRET`) response path specifically — it was split in the original Task 7 commit and may or may not share this exact response shape; read it and apply the same fix if it does. Do not touch `orquestrador` or `/api/db/migrate` — both already correctly compute their own aggregate status from what they call, this isn't the same gap.
+
+- [ ] **Step 11: Run `tsc --noEmit` (clean), re-confirm per-conta breakdowns still appear in the body**, then commit:
+
+```bash
+git add src/app/api/cron/legislacao-sync/route.ts src/app/api/cron/publicacoes/route.ts src/app/api/cron/alertas-colaborador/route.ts src/app/api/cron/limpeza/route.ts src/app/api/cron/atualizacoes-legais/route.ts
+git commit -m "fix: demais crons tambem voltam a sinalizar falha agregada"
+```
+
 ---
 
 ### Task 8: Pin the 3 external webhook receivers to the controlling conta

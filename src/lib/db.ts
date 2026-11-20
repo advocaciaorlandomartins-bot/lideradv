@@ -14,6 +14,15 @@ const COOKIE_NAME = "adv_session";
 
 const ERRO_SEM_CONTA = "[db] Nenhuma conta resolvida para esta requisição.";
 
+// Distingue "um contaId FOI encontrado (override/cookie/bearer), mas a
+// conta correspondente não existe ou está inativa" do caso em que não
+// havia nada pra tentar resolver (nem override, nem cookie, nem bearer —
+// ver o último throw de resolverContaAtual, que continua usando Error
+// genérico). getEscritorioConfig() (escritorio-db.ts) depende dessa
+// distinção pra só cair pra conta controladora no segundo caso — nunca
+// quando uma sessão de verdade resolveu pra uma conta desativada.
+export class ContaInvalidaOuInativaError extends Error {}
+
 type Cliente = NeonQueryFunction<false, false>;
 
 // Cache por processo, chaveado por contaId — nunca por "requisição atual".
@@ -63,7 +72,7 @@ export async function comConta<T>(
   // do cliente.
   const conta = await buscarContaPorId(contaId);
   if (!conta || !conta.ativo) {
-    throw new Error(ERRO_SEM_CONTA);
+    throw new ContaInvalidaOuInativaError(ERRO_SEM_CONTA);
   }
   return contaOverride.run({ contaId: conta.id }, fn);
 }
@@ -99,7 +108,8 @@ async function resolverContaAtual(): Promise<Resolucao> {
       // o resultado é essa conta (se ativa) ou um erro; nunca cai, por
       // baixo do pano, pro caminho de bearer token.
       const conta = await buscarContaPorId(payload.contaId);
-      if (!conta || !conta.ativo) throw new Error(ERRO_SEM_CONTA);
+      if (!conta || !conta.ativo)
+        throw new ContaInvalidaOuInativaError(ERRO_SEM_CONTA);
       return { contaId: conta.id, conta };
     }
   }
@@ -114,11 +124,15 @@ async function resolverContaAtual(): Promise<Resolucao> {
     const payload = jwtVerify(auth.slice(7)) as { contaId?: string } | null;
     if (payload?.contaId) {
       const conta = await buscarContaPorId(payload.contaId);
-      if (!conta || !conta.ativo) throw new Error(ERRO_SEM_CONTA);
+      if (!conta || !conta.ativo)
+        throw new ContaInvalidaOuInativaError(ERRO_SEM_CONTA);
       return { contaId: conta.id, conta };
     }
   }
 
+  // Único ponto que mantém o Error genérico: aqui não havia override, nem
+  // cookie válido, nem bearer válido — não é "a conta resolvida é inválida",
+  // é "não havia nada pra resolver".
   throw new Error(ERRO_SEM_CONTA);
 }
 
@@ -134,7 +148,8 @@ async function obterCliente(resolucao: Resolucao): Promise<Cliente> {
   const cacheado = clientesPorConta.get(resolucao.contaId);
   if (cacheado) return cacheado;
   const conta = resolucao.conta ?? (await buscarContaPorId(resolucao.contaId));
-  if (!conta || !conta.ativo) throw new Error(ERRO_SEM_CONTA);
+  if (!conta || !conta.ativo)
+    throw new ContaInvalidaOuInativaError(ERRO_SEM_CONTA);
   return clienteParaConta(conta);
 }
 

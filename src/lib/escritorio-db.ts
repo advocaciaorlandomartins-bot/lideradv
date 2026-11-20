@@ -1,5 +1,5 @@
 import { unstable_cache } from "next/cache";
-import sql, { comConta, contaIdAtual } from "./db";
+import sql, { comConta, contaIdAtual, ContaInvalidaOuInativaError } from "./db";
 import { buscarContaControladora } from "./contas-db";
 
 export interface EscritorioConfig {
@@ -217,10 +217,19 @@ export async function getEscritorioConfig(): Promise<EscritorioConfig> {
   // consequência de confidencialidade, só estética, até a Task 6 trazer
   // login por slug (e com ele, uma forma de resolver a marca certa antes
   // do login também).
+  //
+  // Achado de revisão: db.ts lança o MESMO Error genérico tanto quando não
+  // havia nada pra resolver (sem cookie/bearer/override) quanto quando um
+  // contaId FOI encontrado mas a conta está inativa/não existe — um catch
+  // cego aqui serviria a marca da controladora até pra uma sessão de uma
+  // conta desativada, bem mais amplo do que a justificativa acima.
+  // ContaInvalidaOuInativaError distingue os dois casos; só cai pra
+  // controladora quando NÃO é esse erro mais específico.
   let contaId: string;
   try {
     contaId = await contaIdAtual();
-  } catch {
+  } catch (e) {
+    if (e instanceof ContaInvalidaOuInativaError) throw e;
     const controladora = await buscarContaControladora();
     if (!controladora)
       throw new Error(

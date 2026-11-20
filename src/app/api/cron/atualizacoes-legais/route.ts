@@ -433,15 +433,31 @@ async function handler(req: Request) {
     const resultadosPorConta = await paraCadaContaAtiva(() =>
       executarBuscaEAnalise()
     );
-    return NextResponse.json({
-      ok: true,
-      contas: resultadosPorConta.map((r) => ({
-        contaId: r.conta.id,
-        slug: r.conta.slug,
-        resultado: r.resultado,
-        erro: r.erro,
-      })),
-    });
+
+    // Antes desta task, uma exceção não tratada em executarBuscaEAnalise()
+    // (ex: analisarComIA ou a query de dedupe quebrando de um jeito
+    // inesperado, fora dos catches internos já existentes) propagava sem
+    // catch geral e virava o 500 padrão do Next. Nenhum retorno deste
+    // callback usa a chave `error` — só `r.erro` (o catch do próprio
+    // paraCadaContaAtiva) sinaliza essa classe de falha aqui. Só se aplica a
+    // este ramo (CRON_SECRET) — o ramo manual abaixo não usa
+    // paraCadaContaAtiva, então não tem este problema.
+    const algumaContaFalhouTotalmente = resultadosPorConta.some(
+      (r) => !!r.erro
+    );
+
+    return NextResponse.json(
+      {
+        ok: !algumaContaFalhouTotalmente,
+        contas: resultadosPorConta.map((r) => ({
+          contaId: r.conta.id,
+          slug: r.conta.slug,
+          resultado: r.resultado,
+          erro: r.erro,
+        })),
+      },
+      algumaContaFalhouTotalmente ? { status: 500 } : undefined
+    );
   }
 
   if (req.method !== "POST") {

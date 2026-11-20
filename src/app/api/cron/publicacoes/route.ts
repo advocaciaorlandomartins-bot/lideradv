@@ -319,13 +319,23 @@ export async function GET(request: Request) {
     };
   });
 
-  return NextResponse.json({
-    ok: true,
-    contas: resultadosPorConta.map((r) => ({
-      contaId: r.conta.id,
-      slug: r.conta.slug,
-      resultado: r.resultado,
-      erro: r.erro,
-    })),
-  });
+  // Antes desta task, uma exceção não tratada em qualquer ponto não coberto
+  // pelos próprios .catch() internos (DataJud/DJe/TramitaSign/DJEN) propagava
+  // sem catch geral e virava o 500 padrão do Next. Nenhum retorno de
+  // sucesso/soft-skip deste callback usa a chave `error` — só `r.erro` (o
+  // catch do próprio paraCadaContaAtiva) sinaliza essa classe de falha aqui.
+  const algumaContaFalhouTotalmente = resultadosPorConta.some((r) => !!r.erro);
+
+  return NextResponse.json(
+    {
+      ok: !algumaContaFalhouTotalmente,
+      contas: resultadosPorConta.map((r) => ({
+        contaId: r.conta.id,
+        slug: r.conta.slug,
+        resultado: r.resultado,
+        erro: r.erro,
+      })),
+    },
+    algumaContaFalhouTotalmente ? { status: 500 } : undefined
+  );
 }

@@ -64,13 +64,24 @@ export async function GET(req: Request) {
     };
   });
 
-  return NextResponse.json({
-    ok: true,
-    contas: resultadosPorConta.map((r) => ({
-      contaId: r.conta.id,
-      slug: r.conta.slug,
-      resultado: r.resultado,
-      erro: r.erro,
-    })),
-  });
+  // Antes desta task, uma exceção não tratada aqui (ex: sincronizarNormasEmEscopo
+  // ou o INSERT de cron_execucoes quebrando de um jeito que o .catch(() => null)
+  // não cobre) propagava sem catch próprio e virava o 500 padrão do Next.
+  // Nenhum retorno de sucesso/soft-skip deste callback usa a chave `error` —
+  // só `r.erro` (o catch do próprio paraCadaContaAtiva) sinaliza essa classe
+  // de falha aqui.
+  const algumaContaFalhouTotalmente = resultadosPorConta.some((r) => !!r.erro);
+
+  return NextResponse.json(
+    {
+      ok: !algumaContaFalhouTotalmente,
+      contas: resultadosPorConta.map((r) => ({
+        contaId: r.conta.id,
+        slug: r.conta.slug,
+        resultado: r.resultado,
+        erro: r.erro,
+      })),
+    },
+    algumaContaFalhouTotalmente ? { status: 500 } : undefined
+  );
 }

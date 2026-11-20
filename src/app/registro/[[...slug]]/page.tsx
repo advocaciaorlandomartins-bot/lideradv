@@ -20,7 +20,17 @@ const steps = [
   },
 ];
 
-export default function RegisterPage() {
+export default async function RegisterPage({
+  params,
+}: {
+  params: Promise<{ slug?: string[] }>;
+}) {
+  // Rota catch-all opcional, mesmo padrão de /login (Task 6): /registro
+  // (conta controladora) e /registro/<slug> (conta daquele escritório)
+  // renderizam a mesma página — só o primeiro segmento importa.
+  const { slug: slugSegments } = await params;
+  const slug = slugSegments?.[0] ?? "";
+
   return (
     <div className="min-h-screen flex flex-col lg:flex-row">
       {/* ── Left Brand Panel ── */}
@@ -107,7 +117,7 @@ export default function RegisterPage() {
             © {new Date().getFullYear()} LiderAdv. Todos os direitos reservados.
           </p>
           <Link
-            href="/login"
+            href={slug ? `/login/${slug}` : "/login"}
             className="font-body text-xs text-white/50 hover:text-white/80 transition-colors duration-150"
           >
             ← Já tenho conta
@@ -117,7 +127,7 @@ export default function RegisterPage() {
 
       {/* ── Right Form Panel ── */}
       <main className="flex flex-1 items-center justify-center bg-bg p-8 lg:w-1/2 lg:overflow-y-auto">
-        <RegisterForm />
+        <RegisterForm slug={slug} />
       </main>
     </div>
   );

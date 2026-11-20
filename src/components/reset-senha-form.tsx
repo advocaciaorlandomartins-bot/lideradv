@@ -11,7 +11,7 @@ import {
 import { EyeIcon, EyeOffIcon, SpinnerIcon } from "@/components/icons";
 
 /* ── Solicitar link de reset ── */
-function SolicitarForm() {
+function SolicitarForm({ slug }: { slug?: string }) {
   const [state, formAction, isPending] = useActionState<
     ResetRequestState,
     FormData
@@ -40,7 +40,7 @@ function SolicitarForm() {
           redefinir sua senha nos próximos minutos.
         </p>
         <Link
-          href="/login"
+          href={slug ? `/login/${slug}` : "/login"}
           className="font-body text-sm font-semibold"
           style={{ color: "#005DFF" }}
         >
@@ -67,6 +67,7 @@ function SolicitarForm() {
       </p>
 
       <form action={formAction} className="space-y-5" noValidate>
+        {slug && <input type="hidden" name="slug" value={slug} />}
         {state && "error" in state && (
           <div
             role="alert"
@@ -137,7 +138,7 @@ function SolicitarForm() {
       >
         Lembrou a senha?{" "}
         <Link
-          href="/login"
+          href={slug ? `/login/${slug}` : "/login"}
           className="font-semibold"
           style={{ color: "#005DFF" }}
         >
@@ -149,7 +150,7 @@ function SolicitarForm() {
 }
 
 /* ── Redefinir senha com token ── */
-function RedefinirForm({ token }: { token: string }) {
+function RedefinirForm({ token, slug }: { token: string; slug?: string }) {
   const [state, formAction, isPending] = useActionState<
     ResetPasswordState,
     FormData
@@ -179,7 +180,7 @@ function RedefinirForm({ token }: { token: string }) {
           Sua senha foi alterada com sucesso. Faça login com a nova senha.
         </p>
         <Link
-          href="/login"
+          href={slug ? `/login/${slug}` : "/login"}
           className="font-body text-sm font-semibold"
           style={{ color: "#005DFF" }}
         >
@@ -206,6 +207,7 @@ function RedefinirForm({ token }: { token: string }) {
 
       <form action={formAction} className="space-y-5" noValidate>
         <input type="hidden" name="token" value={token} />
+        {slug && <input type="hidden" name="slug" value={slug} />}
 
         {state && "error" in state && (
           <div
@@ -338,9 +340,11 @@ function RedefinirForm({ token }: { token: string }) {
 /* ── Página principal ── */
 export default function ResetSenhaForm({
   token,
+  slug,
   logoSrc,
 }: {
   token: string | null;
+  slug?: string;
   logoSrc: string;
 }) {
   return (
@@ -388,7 +392,11 @@ export default function ResetSenhaForm({
             />
           </div>
 
-          {token ? <RedefinirForm token={token} /> : <SolicitarForm />}
+          {token ? (
+            <RedefinirForm token={token} slug={slug} />
+          ) : (
+            <SolicitarForm slug={slug} />
+          )}
         </div>
       </main>
     </div>

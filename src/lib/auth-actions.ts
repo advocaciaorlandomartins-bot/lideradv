@@ -190,92 +190,115 @@ export async function registerAction(
   _prevState: RegisterState,
   formData: FormData
 ): Promise<RegisterState> {
-  // Rate limit por IP: máx 5 cadastros por IP em 24h
-  const hdrs = await headers();
-  const ip =
-    hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    hdrs.get("x-real-ip") ||
-    "unknown";
-  if (await registroRateLimitExcedido(ip)) {
-    return {
-      error: "Muitas tentativas de cadastro. Tente novamente em 24 horas.",
-    };
+  // Resolve a conta (escritório) ANTES de qualquer acesso a `sql` (ambient)
+  // — mesmo padrão e mesmo motivo de loginAction (Task 6): sem isso, TODO
+  // cadastro público anônimo, em QUALQUER escritório (inclusive o do
+  // próprio Orlando, via /registro sem slug), caía num `sql` ambiente sem
+  // nada pra resolver e lançava uma exceção não tratada — mesma classe de
+  // bug já achada e corrigida 3 vezes antes neste projeto (ver loginAction,
+  // requestPasswordResetAction, resetPasswordAction). Slug explícito no
+  // formData identifica o escritório; sem slug, cai na conta controladora.
+  const slug = ((formData.get("slug") as string | null) ?? "")
+    .trim()
+    .toLowerCase();
+  const conta = slug
+    ? await buscarContaPorSlug(slug)
+    : await buscarContaControladora();
+
+  // Erro genérico — nunca revela se um slug existe, mesma postura que o
+  // restante deste arquivo já tem para login/senha incorretos.
+  if (!conta || !conta.ativo) {
+    return { error: "Não foi possível completar o cadastro." };
   }
 
-  const name = ((formData.get("name") as string | null) ?? "").trim();
-  const email = ((formData.get("email") as string | null) ?? "").trim();
-  const oabEstado = (formData.get("oab_estado") as string | null) ?? "";
-  const oabNumero = (
-    (formData.get("oab_numero") as string | null) ?? ""
-  ).trim();
-  const password = (formData.get("password") as string | null) ?? "";
-  const confirmPassword =
-    (formData.get("confirm_password") as string | null) ?? "";
-
-  if (
-    !name ||
-    !email ||
-    !oabEstado ||
-    !oabNumero ||
-    !password ||
-    !confirmPassword
-  ) {
-    return { error: "Preencha todos os campos obrigatórios." };
-  }
-
-  if (name.trim().split(/\s+/).length < 2) {
-    return { error: "Informe nome e sobrenome." };
-  }
-
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(email)) {
-    return { error: "Informe um e-mail válido." };
-  }
-
-  if (!/^\d{4,6}$/.test(oabNumero)) {
-    return { error: "O número da OAB deve ter entre 4 e 6 dígitos." };
-  }
-
-  if (password.length < 8) {
-    return { error: "A senha deve ter pelo menos 8 caracteres." };
-  }
-
-  if (password !== confirmPassword) {
-    return { error: "As senhas não coincidem." };
-  }
-
-  const login = email.toLowerCase();
-  const senhaHash = hashPassword(password);
-
-  try {
-    // Conta criada inativa (ativo = false) e SEM sessão automática: o
-    // cadastro público não pode mais conceder acesso imediato ao sistema
-    // (era possível ler/editar clientes, processos, CRM e financeiro reais
-    // em segundos, já que o banco é single-tenant). Um administrador
-    // precisa ativar a conta manualmente em Usuários antes do primeiro
-    // login — loginAction já rejeita ativo = false.
-    await sql`
-      INSERT INTO usuarios (login, nome, senha_hash, categoria, ativo)
-      VALUES (${login}, ${name}, ${senhaHash}, 'Advogado(a)', false)
-      RETURNING id::text, login, categoria
-    `;
-    await logAction({
-      acao: "criar",
-      entidade: "usuario",
-      descricao: `Cadastro público recebido, aguardando aprovação — ${login}`,
-      _login: login,
-      _cat: "Advogado(a)",
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "";
-    if (msg.includes("unique") || msg.includes("duplicate")) {
-      return { error: "Este e-mail já está cadastrado." };
+  return comConta(conta.id, async () => {
+    // Rate limit por IP: máx 5 cadastros por IP em 24h
+    const hdrs = await headers();
+    const ip =
+      hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      hdrs.get("x-real-ip") ||
+      "unknown";
+    if (await registroRateLimitExcedido(ip)) {
+      return {
+        error: "Muitas tentativas de cadastro. Tente novamente em 24 horas.",
+      };
     }
-    console.error("registerAction:", err);
-    return { error: "Erro ao criar conta. Tente novamente." };
-  }
 
-  return { success: true, pendingApproval: true };
+    const name = ((formData.get("name") as string | null) ?? "").trim();
+    const email = ((formData.get("email") as string | null) ?? "").trim();
+    const oabEstado = (formData.get("oab_estado") as string | null) ?? "";
+    const oabNumero = (
+      (formData.get("oab_numero") as string | null) ?? ""
+    ).trim();
+    const password = (formData.get("password") as string | null) ?? "";
+    const confirmPassword =
+      (formData.get("confirm_password") as string | null) ?? "";
+
+    if (
+      !name ||
+      !email ||
+      !oabEstado ||
+      !oabNumero ||
+      !password ||
+      !confirmPassword
+    ) {
+      return { error: "Preencha todos os campos obrigatórios." };
+    }
+
+    if (name.trim().split(/\s+/).length < 2) {
+      return { error: "Informe nome e sobrenome." };
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email)) {
+      return { error: "Informe um e-mail válido." };
+    }
+
+    if (!/^\d{4,6}$/.test(oabNumero)) {
+      return { error: "O número da OAB deve ter entre 4 e 6 dígitos." };
+    }
+
+    if (password.length < 8) {
+      return { error: "A senha deve ter pelo menos 8 caracteres." };
+    }
+
+    if (password !== confirmPassword) {
+      return { error: "As senhas não coincidem." };
+    }
+
+    const login = email.toLowerCase();
+    const senhaHash = hashPassword(password);
+
+    try {
+      // Conta criada inativa (ativo = false) e SEM sessão automática: o
+      // cadastro público não pode mais conceder acesso imediato ao sistema
+      // (era possível ler/editar clientes, processos, CRM e financeiro reais
+      // em segundos, já que o banco é single-tenant). Um administrador
+      // precisa ativar a conta manualmente em Usuários antes do primeiro
+      // login — loginAction já rejeita ativo = false.
+      await sql`
+        INSERT INTO usuarios (login, nome, senha_hash, categoria, ativo)
+        VALUES (${login}, ${name}, ${senhaHash}, 'Advogado(a)', false)
+        RETURNING id::text, login, categoria
+      `;
+      await logAction({
+        acao: "criar",
+        entidade: "usuario",
+        descricao: `Cadastro público recebido, aguardando aprovação — ${login}`,
+        _login: login,
+        _cat: "Advogado(a)",
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("unique") || msg.includes("duplicate")) {
+        return { error: "Este e-mail já está cadastrado." };
+      }
+      console.error("registerAction:", err);
+      return { error: "Erro ao criar conta. Tente novamente." };
+    }
+
+    return { success: true, pendingApproval: true };
+  });
 }
 
 export type ResetRequestState = { error: string } | { success: true } | null;
@@ -290,41 +313,63 @@ export async function requestPasswordResetAction(
 
   if (!email) return { error: "Informe o e-mail cadastrado." };
 
-  const rows = await sql`
-    SELECT id::text, login, ativo FROM usuarios WHERE login = ${email} LIMIT 1
-  `;
+  // Mesma resolução de conta de loginAction/registerAction — sem isso, todo
+  // pedido de recuperação de senha, em qualquer escritório, caía num `sql`
+  // ambiente sem nada pra resolver e lançava uma exceção não tratada.
+  const slug = ((formData.get("slug") as string | null) ?? "")
+    .trim()
+    .toLowerCase();
+  const conta = slug
+    ? await buscarContaPorSlug(slug)
+    : await buscarContaControladora();
 
-  // Não revela se o e-mail existe (segurança)
-  if (!rows[0] || !rows[0].ativo) return { success: true };
+  // Sem conta resolvida não há usuário nenhum pra procurar — termina aqui
+  // como sucesso, pela mesma razão de não revelar nada (ver comentário
+  // abaixo sobre o e-mail): um slug inválido não pode ser diferenciável de
+  // um e-mail não cadastrado.
+  if (!conta || !conta.ativo) return { success: true };
 
-  const userId = String(rows[0].id);
-  const token = crypto.randomBytes(32).toString("hex");
-  const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hora
+  return comConta(conta.id, async () => {
+    const rows = await sql`
+      SELECT id::text, login, ativo FROM usuarios WHERE login = ${email} LIMIT 1
+    `;
 
-  await sql`DELETE FROM password_reset_tokens WHERE usuario_id = ${userId}::uuid`;
-  await sql`
-    INSERT INTO password_reset_tokens (token, usuario_id, expires_at)
-    VALUES (${token}, ${userId}::uuid, ${expiresAt.toISOString()})
-  `;
+    // Não revela se o e-mail existe (segurança)
+    if (!rows[0] || !rows[0].ativo) return { success: true };
 
-  const baseUrl =
-    process.env.NEXT_PUBLIC_BASE_URL ?? "https://lideradv.vercel.app";
-  const resetUrl = `${baseUrl}/reset-senha?token=${token}`;
+    const userId = String(rows[0].id);
+    const token = crypto.randomBytes(32).toString("hex");
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hora
 
-  // Sem try/catch aqui, uma falha de envio (rate limit do provedor, domínio
-  // não verificado, etc.) derrubava a Server Action com uma exceção não
-  // tratada — diferente do branch de e-mail inexistente acima, que sempre
-  // retorna { success: true } cedo. Isso criava um canal lateral: e-mail
-  // inexistente → tela de sucesso; e-mail existente com envio falho → tela
-  // de erro genérica do Next.js. Ambos os casos agora terminam no mesmo
-  // { success: true }, preservando a garantia de não revelar se o e-mail existe.
-  try {
-    await enviarEmailResetSenha({ para: email, resetUrl });
-  } catch (err) {
-    console.error("requestPasswordResetAction: falha ao enviar e-mail:", err);
-  }
+    await sql`DELETE FROM password_reset_tokens WHERE usuario_id = ${userId}::uuid`;
+    await sql`
+      INSERT INTO password_reset_tokens (token, usuario_id, expires_at)
+      VALUES (${token}, ${userId}::uuid, ${expiresAt.toISOString()})
+    `;
 
-  return { success: true };
+    const baseUrl =
+      process.env.NEXT_PUBLIC_BASE_URL ?? "https://lideradv.vercel.app";
+    // Toda conta tem um slug real (até a controladora, cadastrada na
+    // Task 5) — por isso o link sempre carrega o slug, sem o caso "sem
+    // slug" que /login tem (lá, ausência de slug tem um significado
+    // próprio: cai na controladora por padrão).
+    const resetUrl = `${baseUrl}/reset-senha/${conta.slug}?token=${token}`;
+
+    // Sem try/catch aqui, uma falha de envio (rate limit do provedor, domínio
+    // não verificado, etc.) derrubava a Server Action com uma exceção não
+    // tratada — diferente do branch de e-mail inexistente acima, que sempre
+    // retorna { success: true } cedo. Isso criava um canal lateral: e-mail
+    // inexistente → tela de sucesso; e-mail existente com envio falho → tela
+    // de erro genérica do Next.js. Ambos os casos agora terminam no mesmo
+    // { success: true }, preservando a garantia de não revelar se o e-mail existe.
+    try {
+      await enviarEmailResetSenha({ para: email, resetUrl });
+    } catch (err) {
+      console.error("requestPasswordResetAction: falha ao enviar e-mail:", err);
+    }
+
+    return { success: true };
+  });
 }
 
 export type ResetPasswordState = { error: string } | { success: true } | null;
@@ -342,33 +387,57 @@ export async function resetPasswordAction(
     return { error: "A senha deve ter pelo menos 8 caracteres." };
   if (senha !== confirmar) return { error: "As senhas não coincidem." };
 
-  const rows = await sql`
-    SELECT t.usuario_id::text, t.expires_at, t.used
-    FROM password_reset_tokens t
-    WHERE t.token = ${token}
-    LIMIT 1
-  `;
+  // Mesma resolução de conta das outras três Server Actions acima — o slug
+  // vem do segmento da própria URL de /reset-senha/<slug> que
+  // requestPasswordResetAction gerou (ResetSenhaForm repassa como campo
+  // oculto). Sem slug, cai na controladora — cobre qualquer link antigo já
+  // enviado antes desta mudança, que apontava pra /reset-senha sem slug.
+  const slug = ((formData.get("slug") as string | null) ?? "")
+    .trim()
+    .toLowerCase();
+  const conta = slug
+    ? await buscarContaPorSlug(slug)
+    : await buscarContaControladora();
 
-  const tokenRow = rows[0];
-  if (!tokenRow) return { error: "Link inválido ou já utilizado." };
-  if (tokenRow.used)
-    return { error: "Este link já foi utilizado. Solicite um novo." };
-  if (new Date(String(tokenRow.expires_at)) < new Date())
-    return { error: "Link expirado. Solicite um novo." };
+  // Mesma mensagem genérica já usada abaixo pra token não encontrado — um
+  // slug inválido não pode ser diferenciável de um token inválido.
+  if (!conta || !conta.ativo) {
+    return { error: "Link inválido ou já utilizado." };
+  }
 
-  const userId = String(tokenRow.usuario_id);
-  const senhaHash = hashPassword(senha);
+  return comConta(conta.id, async () => {
+    const rows = await sql`
+      SELECT t.usuario_id::text, t.expires_at, t.used
+      FROM password_reset_tokens t
+      WHERE t.token = ${token}
+      LIMIT 1
+    `;
 
-  await sql`UPDATE usuarios SET senha_hash = ${senhaHash} WHERE id = ${userId}::uuid`;
-  await sql`UPDATE password_reset_tokens SET used = TRUE WHERE token = ${token}`;
+    const tokenRow = rows[0];
+    if (!tokenRow) return { error: "Link inválido ou já utilizado." };
+    if (tokenRow.used)
+      return { error: "Este link já foi utilizado. Solicite um novo." };
+    if (new Date(String(tokenRow.expires_at)) < new Date())
+      return { error: "Link expirado. Solicite um novo." };
 
-  await logAction({
-    acao: "editar",
-    entidade: "usuario",
-    descricao: `Senha redefinida via link de recuperação`,
-    _login: userId,
-    _cat: "sistema",
+    const userId = String(tokenRow.usuario_id);
+    const senhaHash = hashPassword(senha);
+
+    await sql`UPDATE usuarios SET senha_hash = ${senhaHash} WHERE id = ${userId}::uuid`;
+    await sql`UPDATE password_reset_tokens SET used = TRUE WHERE token = ${token}`;
+
+    await logAction({
+      acao: "editar",
+      entidade: "usuario",
+      descricao: `Senha redefinida via link de recuperação`,
+      _login: userId,
+      _cat: "sistema",
+    });
+
+    // Sempre com o slug (até a controladora tem um real) — redirecionar
+    // pra /login sem slug faria loginAction cair de volta na controladora
+    // por padrão, quebrando o login de quem acabou de redefinir a senha
+    // de uma conta locatária.
+    redirect(`/login/${conta.slug}?redefinido=1`);
   });
-
-  redirect("/login?redefinido=1");
 }

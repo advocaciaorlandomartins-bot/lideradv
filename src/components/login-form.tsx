@@ -149,7 +149,7 @@ export default function LoginForm({
         {/* Esqueci minha senha */}
         <div className="flex justify-end -mt-2">
           <Link
-            href="/reset-senha"
+            href={slug ? `/reset-senha/${slug}` : "/reset-senha"}
             className="font-body text-xs font-semibold transition-colors duration-150"
             style={{ color: "#005DFF" }}
           >

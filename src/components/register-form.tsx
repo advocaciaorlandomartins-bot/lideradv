@@ -56,7 +56,7 @@ const inputClass =
 
 const labelClass = "font-body text-sm font-semibold text-fg";
 
-export default function RegisterForm() {
+export default function RegisterForm({ slug }: { slug?: string }) {
   const [state, formAction, isPending] = useActionState<
     RegisterState,
     FormData
@@ -82,7 +82,7 @@ export default function RegisterForm() {
           liberada.
         </p>
         <Link
-          href="/login"
+          href={slug ? `/login/${slug}` : "/login"}
           className="font-semibold text-primary hover:text-primary-dark transition-colors duration-150"
         >
           ← Voltar para o login
@@ -129,6 +129,7 @@ export default function RegisterForm() {
       </div>
 
       <form action={formAction} className="space-y-5" noValidate>
+        {slug && <input type="hidden" name="slug" value={slug} />}
         {/* Error */}
         {state && "error" in state && (
           <div
@@ -348,7 +349,7 @@ export default function RegisterForm() {
       <p className="mt-6 text-center font-body text-sm text-muted">
         Já tem conta?{" "}
         <Link
-          href="/login"
+          href={slug ? `/login/${slug}` : "/login"}
           className="font-semibold text-primary hover:text-primary-dark transition-colors duration-150"
         >
           Entrar

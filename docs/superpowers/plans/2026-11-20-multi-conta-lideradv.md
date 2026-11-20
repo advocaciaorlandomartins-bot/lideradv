@@ -255,7 +255,7 @@ Create a new, separate Neon project (or a minimal Postgres instance) for this. R
 
 - [ ] **Step 3: Implement `src/lib/contas-db.ts`**
 
-Own module-level `neon(process.env.CONTROLE_DATABASE_URL!)` client (this is the one place in the whole system that is intentionally a single global connection — it only ever touches the `contas` table, never firm data). Straightforward `SELECT`/`INSERT`/`UPDATE` per function above; `buscarContaPorApiKeyHash` does `WHERE prevbot_api_key_hash = $1 AND ativo`.
+Own module-level `neon(process.env.CONTROLE_DATABASE_URL!)` client (this is the one place in the whole system that is intentionally a single global connection — it only ever touches the `contas` table, never firm data). Straightforward `SELECT`/`INSERT`/`UPDATE` per function above; `buscarContaPorApiKeyHash` does `WHERE prevbot_api_key_hash = $1 AND ativo`. The table columns are `snake_case` (`database_url_enc`, `e_conta_controladora`, `prevbot_api_key_hash`, `created_at`) but the `Conta` interface above is `camelCase` — every reader function must alias columns in the `SELECT` (e.g. `database_url_enc AS "databaseUrlEnc"`) or map the row object before returning, so every caller in every later task can rely on the camelCase field names exactly as declared here.
 
 - [ ] **Step 4: Manually verify against the real control-plane database**
 
@@ -421,8 +421,7 @@ git commit -m "feat: sql resolve a conta certa por request (comConta + cookie/to
 
 **Files:**
 
-- Modify: `src/lib/session.ts` (`createSession` callers now need a `contaId`; `getSession` already updated in Task 2 to read it from the cookie — this task wires the _first_ assignment of `contaId`, at login)
-- Modify: `src/lib/auth-actions.ts` (`loginAction`: resolve conta before querying `usuarios`)
+- Modify: `src/lib/auth-actions.ts` (`loginAction`: resolve conta before querying `usuarios`; `session.ts` itself needs no further change — Task 2 already made `createSession` require `contaId`)
 - Manual: insert Orlando's production `DATABASE_URL` (encrypted) as the controlling conta's row
 
 **Interfaces:**
@@ -435,11 +434,11 @@ One-off `npx tsx` script: `criarConta({ slug: 'orlando', nome: 'Orlando Martins 
 
 - [ ] **Step 2: Wrap `loginAction` to resolve the conta first**
 
-Before the existing `usuarios` query: read an optional `slug` parameter (passed in from the page — wired in Task 7); resolve conta via `buscarContaPorSlug(slug)` if given, else `buscarContaControladora()`. If no conta found, or `!conta.ativo`, return the existing generic "Login ou senha incorretos" error (never reveal whether a slug exists — same information-disclosure posture the login form already has for wrong passwords). Wrap the rest of the existing function body (unchanged) in `comConta(conta.id, async () => { ...existing body... })`. On success, `createSession` now receives `contaId: conta.id`.
+Before the existing `usuarios` query: read an optional `slug` parameter (passed in from the page — wired in Task 6); resolve conta via `buscarContaPorSlug(slug)` if given, else `buscarContaControladora()`. If no conta found, or `!conta.ativo`, return the existing generic "Login ou senha incorretos" error (never reveal whether a slug exists — same information-disclosure posture the login form already has for wrong passwords). Wrap the rest of the existing function body (unchanged) in `comConta(conta.id, async () => { ...existing body... })`. On success, `createSession` now receives `contaId: conta.id`.
 
 - [ ] **Step 3: Manually verify end-to-end on Orlando's own account**
 
-Run the app pointed at production data (or a safe staging copy) locally, log in via `/login` (no slug yet — Task 7 adds the route param, but the server action change alone must not break the existing page), confirm login still works, confirm a page that reads `sql`-backed data (e.g. client list) still shows his real data. This is the regression gate for the whole project: if this breaks, nothing downstream should proceed.
+Run the app pointed at production data (or a safe staging copy) locally, log in via `/login` (no slug yet — Task 6 adds the route param, but the server action change alone must not break the existing page), confirm login still works, confirm a page that reads `sql`-backed data (e.g. client list) still shows his real data. This is the regression gate for the whole project: if this breaks, nothing downstream should proceed.
 
 - [ ] **Step 4: Commit**
 
@@ -531,13 +530,15 @@ git commit -m "feat: login por slug e token de integração por conta"
 **Files:**
 
 - Create: `src/lib/contas-loop.ts`
-- Modify: `src/app/api/db/migrate/route.ts`
+- Create: `src/lib/migrations-lideradv.ts` (the existing `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` statement list, moved here verbatim from `route.ts`, unchanged)
+- Modify: `src/app/api/db/migrate/route.ts` (now just resolves auth/scope and calls into `contas-loop.ts` + `migrations-lideradv.ts`)
 - Modify: the 9 cron routes listed in Global Constraints
 - Test: `src/lib/contas-loop.test.ts`
 
 **Interfaces:**
 
-- Produces: `async function paraCadaContaAtiva<T>(fn: (conta: Conta) => Promise<T>): Promise<{ conta: Conta; resultado?: T; erro?: string }[]>` — fetches `listarContasAtivas()`, runs `comConta(conta.id, () => fn(conta))` for each **sequentially** (not `Promise.all` — keeps load on each conta's database predictable and keeps error attribution unambiguous), catches per-conta errors so one broken conta never stops the others, and returns a per-conta result/error list for logging.
+- Produces (`contas-loop.ts`): `async function paraCadaContaAtiva<T>(fn: (conta: Conta) => Promise<T>): Promise<{ conta: Conta; resultado?: T; erro?: string }[]>` — fetches `listarContasAtivas()`, runs `comConta(conta.id, () => fn(conta))` for each **sequentially** (not `Promise.all` — keeps load on each conta's database predictable and keeps error attribution unambiguous), catches per-conta errors so one broken conta never stops the others, and returns a per-conta result/error list for logging.
+- Produces (`migrations-lideradv.ts`): `async function rodarMigrations(): Promise<{ name: string; ok: boolean; error?: string }[]>` — runs against whichever conta is current in context (reads `sql` ambiently, same as every other file), so it only ever needs to be called from inside a `comConta(...)` scope (or a cookie/token-resolved request). Task 11 (Phase 5) imports this same function directly, wrapped in its own `comConta(novaContaId, rodarMigrations)` call, instead of duplicating the statement list for the single-new-conta case.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -578,7 +579,7 @@ Expected: PASS
 
 - [ ] **Step 5: Wire `/api/db/migrate` and the 9 cron routes through `paraCadaContaAtiva`**
 
-Each route's existing body (the list of `ALTER TABLE...`/business logic) moves, unchanged, inside the callback passed to `paraCadaContaAtiva`. `/api/db/migrate` additionally restricts to `session.contaId === (await buscarContaControladora()).id` (not just "any Administrador(a)" — a locação firm's own admin must never trigger a global migration run).
+For `/api/db/migrate`: move the existing `ALTER TABLE...` statement list, unchanged, into `migrations-lideradv.ts`'s `rodarMigrations()`; `route.ts` becomes `paraCadaContaAtiva((conta) => rodarMigrations())`. For each of the 9 cron routes: their existing business-logic body moves, unchanged, inside the callback passed to `paraCadaContaAtiva`. `/api/db/migrate` additionally restricts to `session.contaId === (await buscarContaControladora()).id` (not just "any Administrador(a)" — a locação firm's own admin must never trigger a global migration run).
 
 - [ ] **Step 6: Manually verify**
 
@@ -767,7 +768,7 @@ git commit -m "feat: autenticação separada pro painel de contas (superadmin)"
 
 **Interfaces:**
 
-- Consumes: `verifyContasAdminToken` (Task 10), `criarConta`/`listarContasAtivas`/`atualizarConta` (Task 3), `criarBranchParaConta` (Task 9), `paraCadaContaAtiva`-style single-conta migration run (reuse the migrate route's existing statement list, extracted if needed so it's callable for one conta, not just the loop).
+- Consumes: `verifyContasAdminToken` (Task 10), `criarConta`/`listarContasAtivas`/`atualizarConta` (Task 3), `criarBranchParaConta` (Task 9), `comConta` (Task 4), `rodarMigrations` (Task 7's `migrations-lideradv.ts` — called here as `comConta(novaConta.id, rodarMigrations)`, not the `/api/db/migrate` loop, since only the one new conta needs migrating).
 - Produces: `POST /api/contas-admin` body `{ slug, nome }` → creates the Neon branch, registers the `contas` row (encrypted; also generates a random high-entropy PrevBot integration key with `crypto.randomBytes(32).toString('hex')`, stores only `hashApiKey(essaChave)` via `criarConta`'s `prevbotApiKeyHash`), runs the migration statements once against it, creates the firm's first `usuarios` row (categoria Administrador, temporary password or reset-link flow — reuse whatever `auth-actions.ts` already has for password reset) **and** the synthetic support user (`e_suporte = true`) from the design doc's "entrar como" section. Only marks the conta `ativo = true` after every step above succeeds — a failure partway must leave `ativo = false` (or no row at all) rather than a half-migrated conta reachable by login (Review Focus item 5). The response body includes the plaintext PrevBot integration key exactly once (same UX convention as most API-key issuance flows) — it is never retrievable again afterward, and never stored in plaintext anywhere.
 
 - [ ] **Step 1: Write a failing integration-style test for the success path and the partial-failure path**
@@ -797,7 +798,7 @@ git commit -m "feat: provisionamento completo de conta nova via painel admin"
 **Interfaces:**
 
 - Consumes: `verifyContasAdminToken`, `buscarContaPorId`, `createSession` (now takes `contaId`).
-- Produces: `POST /api/contas-admin/:id/entrar-como` → looks up that conta's `e_suporte` user (created in Task 11), calls `createSession({ id: suporteUser.id, login: suporteUser.login, contaId: conta.id, ...resolvePermissoes(...) })`, same session cookie mechanism as a normal login — no new session type.
+- Produces: `POST /api/contas-admin/:id/entrar-como` → looks up that conta's `e_suporte` user (created in Task 11), calls `createSession({ id: suporteUser.id, login: suporteUser.login, nome: suporteUser.nome, categoria: suporteUser.categoria, permissoes: resolvePermissoes(suporteUser.categoria, suporteUser.permissoes), contaId: conta.id })` — the exact same shape `loginAction` already builds today, just sourced from the synthetic user instead of a real login. No new session type.
 
 - [ ] **Step 1: Write a failing test** asserting the issued session's `contaId` matches the target conta and `id` matches that conta's `e_suporte` user, not any real staff id.
 - [ ] **Step 2: Run test to verify it fails**

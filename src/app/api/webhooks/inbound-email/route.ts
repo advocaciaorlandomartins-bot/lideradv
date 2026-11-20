@@ -9,7 +9,8 @@ import type { InboundAttachment } from "@/lib/inbound-emails-db";
 import { getEscritorioConfig } from "@/lib/escritorio-db";
 import { resumirEmail } from "@/lib/ai";
 import { notificarEmailRecebido } from "@/lib/email";
-import sql from "@/lib/db";
+import sql, { comConta } from "@/lib/db";
+import { buscarContaControladora } from "@/lib/contas-db";
 
 function verificarWebhookAuth(request: Request): boolean {
   const secret = process.env.INBOUND_EMAIL_WEBHOOK_SECRET;
@@ -131,70 +132,88 @@ async function getClientName(clientId: string): Promise<string> {
 // ── Webhook handler ───────────────────────────────────────────────────────────
 
 export async function POST(request: Request) {
-  if (!verificarWebhookAuth(request)) {
-    return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-  }
-
-  let body: Record<string, unknown>;
-
-  const contentType = request.headers.get("content-type") ?? "";
-  if (contentType.includes("application/json")) {
-    body = await request.json();
-  } else {
-    const text = await request.text();
-    const params = new URLSearchParams(text);
-    body = Object.fromEntries(params.entries());
-  }
-
-  const email = normalize(body);
-  if (!email) {
+  // Este webhook externo (provedor de email entrante) não tem conceito de
+  // "qual conta" — fica fixo na conta controladora em v1 (decisão de
+  // produto documentada, não um atalho). Ver Task 8 do plano multi-conta.
+  const controladora = await buscarContaControladora();
+  if (!controladora) {
     return NextResponse.json(
-      { error: "Payload não reconhecido." },
-      { status: 400 }
+      { error: "Conta controladora não configurada." },
+      { status: 500 }
     );
   }
 
-  const addr = await getAddressByEmail(email.toAddress);
-  if (!addr) {
-    return NextResponse.json({ status: "ignored", reason: "unknown_address" });
-  }
+  return comConta(controladora.id, async () => {
+    if (!verificarWebhookAuth(request)) {
+      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+    }
 
-  // Garante que a coluna ai_summary existe (migration idempotente)
-  await setupInboundEmailTables().catch(() => null);
+    let body: Record<string, unknown>;
 
-  // ── Gera resumo IA e salva em paralelo ────────────────────────────────────
-  const [aiSummary, clientName, config] = await Promise.all([
-    resumirEmail(email.subject, email.bodyText).catch(() => null),
-    getClientName(addr.client_id),
-    getEscritorioConfig().catch(() => null),
-  ]);
+    const contentType = request.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      body = await request.json();
+    } else {
+      const text = await request.text();
+      const params = new URLSearchParams(text);
+      body = Object.fromEntries(params.entries());
+    }
 
-  await saveInboundEmail({
-    addressId: addr.id,
-    clientId: addr.client_id,
-    fromAddress: email.fromAddress,
-    fromName: email.fromName,
-    toAddress: email.toAddress,
-    subject: email.subject,
-    bodyText: email.bodyText,
-    bodyHtml: email.bodyHtml,
-    attachments: email.attachments,
-    aiSummary,
+    const email = normalize(body);
+    if (!email) {
+      return NextResponse.json(
+        { error: "Payload não reconhecido." },
+        { status: 400 }
+      );
+    }
+
+    const addr = await getAddressByEmail(email.toAddress);
+    if (!addr) {
+      return NextResponse.json({
+        status: "ignored",
+        reason: "unknown_address",
+      });
+    }
+
+    // Garante que a coluna ai_summary existe (migration idempotente)
+    await setupInboundEmailTables().catch(() => null);
+
+    // ── Gera resumo IA e salva em paralelo ────────────────────────────────────
+    const [aiSummary, clientName, config] = await Promise.all([
+      resumirEmail(email.subject, email.bodyText).catch(() => null),
+      getClientName(addr.client_id),
+      getEscritorioConfig().catch(() => null),
+    ]);
+
+    await saveInboundEmail({
+      addressId: addr.id,
+      clientId: addr.client_id,
+      fromAddress: email.fromAddress,
+      fromName: email.fromName,
+      toAddress: email.toAddress,
+      subject: email.subject,
+      bodyText: email.bodyText,
+      bodyHtml: email.bodyHtml,
+      attachments: email.attachments,
+      aiSummary,
+    });
+
+    // ── Notificação por e-mail (não bloqueia a resposta) ──────────────────────
+    if (config?.email) {
+      notificarEmailRecebido({
+        para: config.email,
+        cliente: clientName,
+        clienteId: addr.client_id,
+        de: email.fromAddress,
+        deNome: email.fromName,
+        assunto: email.subject,
+        resumoIA: aiSummary,
+        corpo: email.bodyText,
+      }).catch((err) =>
+        console.error("[webhook] notificarEmailRecebido:", err)
+      );
+    }
+
+    return NextResponse.json({ status: "ok" });
   });
-
-  // ── Notificação por e-mail (não bloqueia a resposta) ──────────────────────
-  if (config?.email) {
-    notificarEmailRecebido({
-      para: config.email,
-      cliente: clientName,
-      clienteId: addr.client_id,
-      de: email.fromAddress,
-      deNome: email.fromName,
-      assunto: email.subject,
-      resumoIA: aiSummary,
-      corpo: email.bodyText,
-    }).catch((err) => console.error("[webhook] notificarEmailRecebido:", err));
-  }
-
-  return NextResponse.json({ status: "ok" });
 }

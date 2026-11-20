@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
-import sql from "@/lib/db";
+import sql, { comConta } from "@/lib/db";
+import { buscarContaControladora } from "@/lib/contas-db";
 import { enviarEmailNovaPublicacao } from "@/lib/email";
 import { logAction } from "@/lib/audit";
 
@@ -162,124 +163,139 @@ function verificarAssinatura(
 }
 
 export async function POST(request: Request) {
-  // Secret PRÓPRIO deste webhook ("LiderAdv", de publicações) — diferente
-  // do secret do webhook "LiderAdvAssinaturas" (contratos/route.ts), que
-  // usa TRAMITASIGN_WEBHOOK_SECRET. Confirmado pelo suporte do TramitaSign
-  // em 2026-10-17: cada webhook deles tem sua própria chave; usar a mesma
-  // variável pros dois fazia TODA entrega de publicação falhar com
-  // "Assinatura inválida" desde a criação do webhook de assinaturas
-  // (26/09) — o secret salvo em TRAMITASIGN_WEBHOOK_SECRET passou a ser o
-  // do webhook errado pra esta rota.
-  const secret = process.env.TRAMITASIGN_WEBHOOK_SECRET_PUBLICACOES;
-  if (!secret) {
+  // Estes webhooks externos (TramitaSign) não têm conceito de "qual conta"
+  // — ficam fixos na conta controladora em v1 (decisão de produto
+  // documentada, não um atalho). Ver Task 8 do plano multi-conta.
+  const controladora = await buscarContaControladora();
+  if (!controladora) {
     return NextResponse.json(
-      { error: "Webhook não configurado no servidor." },
-      { status: 503 }
+      { error: "Conta controladora não configurada." },
+      { status: 500 }
     );
   }
 
-  const rawBody = await request.text();
-  const sig = request.headers.get("x-webhook-signature") ?? "";
-  if (!verificarAssinatura(rawBody, sig, secret)) {
-    // Achado em produção 2026-10-09: esse 401 nunca era registrado em
-    // lugar nenhum — se o TramitaSign passasse a assinar com um secret
-    // diferente do configurado aqui (ex: secret da assinatura de
-    // publicações reconfigurado do lado deles, sem avisar), toda entrega
-    // falhava silenciosamente e só se descobria quando o advogado notava
-    // "sumiu" uma publicação, dias ou semanas depois. Loga em audit_logs
-    // (visível em Gerenciador > Auditoria) e no console (Vercel logs).
-    console.error(
-      "[webhook/tramitasign/publicacoes] assinatura inválida — secret pode estar dessincronizado com o TramitaSign"
-    );
-    await logAction({
-      acao: "erro",
-      entidade: "webhook_tramitasign_publicacoes",
-      descricao:
-        "Assinatura inválida recebida — possível secret dessincronizado com o TramitaSign.",
-      _login: "sistema (webhook)",
-    }).catch(() => null);
-    return NextResponse.json({ error: "Assinatura inválida" }, { status: 401 });
-  }
+  return comConta(controladora.id, async () => {
+    // Secret PRÓPRIO deste webhook ("LiderAdv", de publicações) — diferente
+    // do secret do webhook "LiderAdvAssinaturas" (contratos/route.ts), que
+    // usa TRAMITASIGN_WEBHOOK_SECRET. Confirmado pelo suporte do TramitaSign
+    // em 2026-10-17: cada webhook deles tem sua própria chave; usar a mesma
+    // variável pros dois fazia TODA entrega de publicação falhar com
+    // "Assinatura inválida" desde a criação do webhook de assinaturas
+    // (26/09) — o secret salvo em TRAMITASIGN_WEBHOOK_SECRET passou a ser o
+    // do webhook errado pra esta rota.
+    const secret = process.env.TRAMITASIGN_WEBHOOK_SECRET_PUBLICACOES;
+    if (!secret) {
+      return NextResponse.json(
+        { error: "Webhook não configurado no servidor." },
+        { status: 503 }
+      );
+    }
 
-  let parsedBody: {
-    event_type: string;
-    // Formato v2 (atual): { payload: { publications: [...] } }
-    payload?: { publications?: PublicacaoTramitaV2[] };
-    // Formato v1 (legado): { data: { publications: [...] } }
-    data?: {
-      publications?: PublicacaoTramitaV1[];
-      publication?: PublicacaoTramitaV1;
+    const rawBody = await request.text();
+    const sig = request.headers.get("x-webhook-signature") ?? "";
+    if (!verificarAssinatura(rawBody, sig, secret)) {
+      // Achado em produção 2026-10-09: esse 401 nunca era registrado em
+      // lugar nenhum — se o TramitaSign passasse a assinar com um secret
+      // diferente do configurado aqui (ex: secret da assinatura de
+      // publicações reconfigurado do lado deles, sem avisar), toda entrega
+      // falhava silenciosamente e só se descobria quando o advogado notava
+      // "sumiu" uma publicação, dias ou semanas depois. Loga em audit_logs
+      // (visível em Gerenciador > Auditoria) e no console (Vercel logs).
+      console.error(
+        "[webhook/tramitasign/publicacoes] assinatura inválida — secret pode estar dessincronizado com o TramitaSign"
+      );
+      await logAction({
+        acao: "erro",
+        entidade: "webhook_tramitasign_publicacoes",
+        descricao:
+          "Assinatura inválida recebida — possível secret dessincronizado com o TramitaSign.",
+        _login: "sistema (webhook)",
+      }).catch(() => null);
+      return NextResponse.json(
+        { error: "Assinatura inválida" },
+        { status: 401 }
+      );
+    }
+
+    let parsedBody: {
+      event_type: string;
+      // Formato v2 (atual): { payload: { publications: [...] } }
+      payload?: { publications?: PublicacaoTramitaV2[] };
+      // Formato v1 (legado): { data: { publications: [...] } }
+      data?: {
+        publications?: PublicacaoTramitaV1[];
+        publication?: PublicacaoTramitaV1;
+      };
     };
-  };
 
-  try {
-    parsedBody = JSON.parse(rawBody);
-  } catch {
-    return NextResponse.json({ error: "JSON inválido" }, { status: 400 });
-  }
-
-  if (parsedBody.event_type !== "publications.created") {
-    return NextResponse.json({ ok: true, skipped: true });
-  }
-
-  // Detecta o formato e normaliza para PubNormalizada
-  const pubsNormalizadas: PubNormalizada[] = [];
-
-  if (parsedBody.payload?.publications?.length) {
-    // Formato v2 (atual)
-    for (const pub of parsedBody.payload.publications) {
-      const norm = normalizarV2(pub);
-      if (norm) pubsNormalizadas.push(norm);
-    }
-  } else {
-    // Formato v1 (legado)
-    const v1list: PublicacaoTramitaV1[] =
-      parsedBody.data?.publications ??
-      (parsedBody.data?.publication ? [parsedBody.data.publication] : []);
-    for (const pub of v1list) {
-      const norm = normalizarV1(pub);
-      if (norm) pubsNormalizadas.push(norm);
-    }
-  }
-
-  let inseridos = 0;
-  const novas: {
-    tipo: string;
-    processo: string;
-    tribunal: string;
-    orgao: string;
-    disponibilizacao: string;
-    resumo: string | null;
-    prazo_dias: number | null;
-    acao_necessaria: string | null;
-  }[] = [];
-
-  for (const pub of pubsNormalizadas) {
-    const {
-      processo,
-      tipo,
-      tribunal,
-      orgao,
-      link,
-      disponibilizacao,
-      destinatario,
-      advogados,
-      conteudoCompleto,
-      resumo,
-      prazo,
-      acaoNecessaria,
-    } = pub;
-
-    // Uma publicação com erro (ex: violação de constraint) não pode
-    // derrubar o lote inteiro — webhooks costumam vir em batch, e antes
-    // uma exceção aqui subia crua e abortava as publicações restantes do
-    // mesmo request sem inserir nenhuma delas.
-    let newId: number | undefined;
     try {
-      // INSERT ... SELECT ... WHERE NOT EXISTS: fecha a corrida entre
-      // reentregas do mesmo webhook (o provedor reenvia em timeout/não-2xx)
-      // como um único statement atômico, sem precisar de UNIQUE constraint.
-      const rows = await sql`
+      parsedBody = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: "JSON inválido" }, { status: 400 });
+    }
+
+    if (parsedBody.event_type !== "publications.created") {
+      return NextResponse.json({ ok: true, skipped: true });
+    }
+
+    // Detecta o formato e normaliza para PubNormalizada
+    const pubsNormalizadas: PubNormalizada[] = [];
+
+    if (parsedBody.payload?.publications?.length) {
+      // Formato v2 (atual)
+      for (const pub of parsedBody.payload.publications) {
+        const norm = normalizarV2(pub);
+        if (norm) pubsNormalizadas.push(norm);
+      }
+    } else {
+      // Formato v1 (legado)
+      const v1list: PublicacaoTramitaV1[] =
+        parsedBody.data?.publications ??
+        (parsedBody.data?.publication ? [parsedBody.data.publication] : []);
+      for (const pub of v1list) {
+        const norm = normalizarV1(pub);
+        if (norm) pubsNormalizadas.push(norm);
+      }
+    }
+
+    let inseridos = 0;
+    const novas: {
+      tipo: string;
+      processo: string;
+      tribunal: string;
+      orgao: string;
+      disponibilizacao: string;
+      resumo: string | null;
+      prazo_dias: number | null;
+      acao_necessaria: string | null;
+    }[] = [];
+
+    for (const pub of pubsNormalizadas) {
+      const {
+        processo,
+        tipo,
+        tribunal,
+        orgao,
+        link,
+        disponibilizacao,
+        destinatario,
+        advogados,
+        conteudoCompleto,
+        resumo,
+        prazo,
+        acaoNecessaria,
+      } = pub;
+
+      // Uma publicação com erro (ex: violação de constraint) não pode
+      // derrubar o lote inteiro — webhooks costumam vir em batch, e antes
+      // uma exceção aqui subia crua e abortava as publicações restantes do
+      // mesmo request sem inserir nenhuma delas.
+      let newId: number | undefined;
+      try {
+        // INSERT ... SELECT ... WHERE NOT EXISTS: fecha a corrida entre
+        // reentregas do mesmo webhook (o provedor reenvia em timeout/não-2xx)
+        // como um único statement atômico, sem precisar de UNIQUE constraint.
+        const rows = await sql`
         INSERT INTO publicacoes
           (processo, tipo, destinatario, advogados, orgao, tribunal,
            disponibilizacao, status, origem, conteudo, conteudo_completo)
@@ -303,58 +319,60 @@ export async function POST(request: Request) {
         )
         RETURNING id
       `;
-      newId = rows[0]?.id as number | undefined;
-    } catch (err) {
-      console.error("[webhook/tramitasign] erro ao inserir publicação:", err);
-      continue;
-    }
+        newId = rows[0]?.id as number | undefined;
+      } catch (err) {
+        console.error("[webhook/tramitasign] erro ao inserir publicação:", err);
+        continue;
+      }
 
-    if (!newId) continue; // já existia (WHERE NOT EXISTS não inseriu)
+      if (!newId) continue; // já existia (WHERE NOT EXISTS não inseriu)
 
-    if (resumo) {
-      const resumoIa = JSON.stringify({
-        texto: resumo,
-        prazo_dias: prazo,
-        acao_necessaria: acaoNecessaria,
-        audiencia: null,
-      });
-      await sql`
+      if (resumo) {
+        const resumoIa = JSON.stringify({
+          texto: resumo,
+          prazo_dias: prazo,
+          acao_necessaria: acaoNecessaria,
+          audiencia: null,
+        });
+        await sql`
         UPDATE publicacoes SET resumo_ia = ${resumoIa}::jsonb WHERE id = ${newId}
       `;
-    }
-
-    inseridos++;
-    novas.push({
-      tipo,
-      processo,
-      tribunal,
-      orgao,
-      disponibilizacao: new Date(
-        disponibilizacao + "T12:00:00Z"
-      ).toLocaleDateString("pt-BR"),
-      resumo,
-      prazo_dias: prazo,
-      acao_necessaria: acaoNecessaria,
-    });
-  }
-
-  // Envia email de notificação se houver publicações novas
-  if (novas.length > 0) {
-    try {
-      const configRows = await sql`SELECT email FROM escritorio_config LIMIT 1`;
-      const emailDestino = (
-        (configRows[0] as { email?: string } | undefined)?.email ?? ""
-      ).trim();
-      if (emailDestino) {
-        await enviarEmailNovaPublicacao({
-          para: emailDestino,
-          publicacoes: novas,
-        });
       }
-    } catch (err) {
-      console.error("[webhook/tramitasign] erro ao enviar email:", err);
-    }
-  }
 
-  return NextResponse.json({ ok: true, inseridos });
+      inseridos++;
+      novas.push({
+        tipo,
+        processo,
+        tribunal,
+        orgao,
+        disponibilizacao: new Date(
+          disponibilizacao + "T12:00:00Z"
+        ).toLocaleDateString("pt-BR"),
+        resumo,
+        prazo_dias: prazo,
+        acao_necessaria: acaoNecessaria,
+      });
+    }
+
+    // Envia email de notificação se houver publicações novas
+    if (novas.length > 0) {
+      try {
+        const configRows =
+          await sql`SELECT email FROM escritorio_config LIMIT 1`;
+        const emailDestino = (
+          (configRows[0] as { email?: string } | undefined)?.email ?? ""
+        ).trim();
+        if (emailDestino) {
+          await enviarEmailNovaPublicacao({
+            para: emailDestino,
+            publicacoes: novas,
+          });
+        }
+      } catch (err) {
+        console.error("[webhook/tramitasign] erro ao enviar email:", err);
+      }
+    }
+
+    return NextResponse.json({ ok: true, inseridos });
+  });
 }

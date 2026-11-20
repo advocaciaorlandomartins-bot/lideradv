@@ -25,6 +25,16 @@ const eslintConfig = defineConfig([
       ],
     },
   },
+  {
+    // Testes com vitest frequentemente mockam retorno de módulos externos
+    // (ex.: next/headers) com formato parcial — `as any` nesses pontos é
+    // uma concessão aceita só em arquivo de teste, nunca em código de
+    // produção (onde a regra continua valendo normalmente).
+    files: ["**/*.test.ts", "**/*.test.tsx"],
+    rules: {
+      "@typescript-eslint/no-explicit-any": "off",
+    },
+  },
 ]);
 
 export default eslintConfig;

@@ -1,5 +1,156 @@
-import { neon } from '@neondatabase/serverless';
+import { AsyncLocalStorage } from "node:async_hooks";
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+import { cookies, headers } from "next/headers";
+import { buscarContaPorId, type Conta } from "./contas-db";
+import { decifrar } from "./contas-crypto";
+import { verifySessionCookie } from "./session-cookie";
+import { jwtVerify } from "./integracoes-jwt";
 
-const sql = neon(process.env.DATABASE_URL!);
+// Mesmo nome de cookie de src/lib/session.ts e src/proxy.ts — duplicado de
+// propósito, assim como esses dois já fazem entre si (ver comentário em
+// proxy.ts). db.ts não pode importar o COOKIE de session.ts porque
+// session.ts importa `sql` deste arquivo — criaria um ciclo de módulos.
+const COOKIE_NAME = "adv_session";
+
+const ERRO_SEM_CONTA = "[db] Nenhuma conta resolvida para esta requisição.";
+
+type Cliente = NeonQueryFunction<false, false>;
+
+// Cache por processo, chaveado por contaId — nunca por "requisição atual".
+// O cliente do Neon é um wrapper HTTP sem estado (não é uma conexão
+// persistente), então compartilhar esta Map entre requisições concorrentes,
+// de contas iguais ou diferentes, é seguro: cada entrada é escrita uma
+// única vez e nunca é sobrescrita com base em "qual é a conta desta
+// requisição agora".
+const clientesPorConta = new Map<string, Cliente>();
+
+function clienteParaConta(conta: Conta): Cliente {
+  let cliente = clientesPorConta.get(conta.id);
+  if (!cliente) {
+    cliente = neon(decifrar(conta.databaseUrlEnc));
+    clientesPorConta.set(conta.id, cliente);
+  }
+  return cliente;
+}
+
+// Uso estreito e seguro de AsyncLocalStorage: só existe pra cobrir os casos
+// SEM cookie/token (login, emissão de token, loop de cron, webhook — ver
+// comConta abaixo). `fn` é chamado diretamente, de forma síncrona, aqui
+// dentro do próprio `.run()` — toda a cadeia async de `fn` fica aninhada
+// dentro desta única chamada por construção, exatamente a condição em que
+// AsyncLocalStorage do Node se propaga de forma confiável.
+//
+// Deliberadamente NÃO é usado pro caminho de cookie/bearer: o Next.js não
+// garante que um `.run()` nosso sobreviva à própria árvore de renderização
+// (Server Components, Route Handlers e o que mais o Next agenda por conta
+// própria rodam fora da cadeia que controlamos). Por isso esses dois
+// caminhos leem `cookies()`/`headers()` do zero em TODA chamada, em vez de
+// guardar algo "já resolvido" em algum lugar — essas duas funções são as
+// primitivas request-scoped do próprio Next.js, não as nossas, e são
+// confiáveis durante toda a requisição.
+const contaOverride = new AsyncLocalStorage<{ contaId: string }>();
+
+export async function comConta<T>(
+  contaId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  // Checado ANTES de entrar no override — nunca confia que quem chamou
+  // comConta já verificou isso por conta própria (mesmo quando o chamador
+  // também checa, por motivos próprios de mensagem de erro). Note que NÃO
+  // construímos/cacheamos o cliente Neon aqui: essa conta pode nunca
+  // chegar a chamar sql() de fato (ex: um fn() que só lê contaIdAtual()),
+  // e decifrar/neon() só devem rodar quando uma query de verdade precisar
+  // do cliente.
+  const conta = await buscarContaPorId(contaId);
+  if (!conta || !conta.ativo) {
+    throw new Error(ERRO_SEM_CONTA);
+  }
+  return contaOverride.run({ contaId: conta.id }, fn);
+}
+
+interface Resolucao {
+  contaId: string;
+  // Presente nos caminhos de cookie/bearer, que já precisam buscar a Conta
+  // completa pra checar `ativo` mesmo. Ausente no caminho de override, que
+  // guarda só o contaId no AsyncLocalStorage (ver comConta) — quem precisar
+  // da Conta completa (só sql()/sql.query(), pra montar o cliente) busca na
+  // hora, em obterCliente.
+  conta?: Conta;
+}
+
+async function resolverContaAtual(): Promise<Resolucao> {
+  const override = contaOverride.getStore();
+  if (override) {
+    return { contaId: override.contaId };
+  }
+
+  // Sem override: cookies()/headers() são lidas do zero AQUI, a cada
+  // chamada — nunca cacheadas em variável de módulo nem no
+  // AsyncLocalStorage. São as primitivas request-scoped do próprio
+  // Next.js; "economizar" essa leitura reintroduziria o risco de
+  // contaminação entre requisições que este desenho inteiro existe pra
+  // evitar.
+  const jar = await cookies();
+  const tokenCookie = jar.get(COOKIE_NAME)?.value;
+  if (tokenCookie) {
+    const payload = verifySessionCookie(tokenCookie);
+    if (payload) {
+      // Assinatura de cookie válida identifica uma conta — dali em diante
+      // o resultado é essa conta (se ativa) ou um erro; nunca cai, por
+      // baixo do pano, pro caminho de bearer token.
+      const conta = await buscarContaPorId(payload.contaId);
+      if (!conta || !conta.ativo) throw new Error(ERRO_SEM_CONTA);
+      return { contaId: conta.id, conta };
+    }
+  }
+
+  const hdrs = await headers();
+  const auth = hdrs.get("authorization") ?? "";
+  if (auth.startsWith("Bearer ")) {
+    // `contaId` chega ao tipo real de IntegracoesTokenPayload só na Task 6
+    // (que ainda não existe quando esta Task 4 foi escrita) — tratado como
+    // opcional aqui de propósito, pra já funcionar quando esse campo
+    // existir, sem precisar tocar neste arquivo de novo.
+    const payload = jwtVerify(auth.slice(7)) as { contaId?: string } | null;
+    if (payload?.contaId) {
+      const conta = await buscarContaPorId(payload.contaId);
+      if (!conta || !conta.ativo) throw new Error(ERRO_SEM_CONTA);
+      return { contaId: conta.id, conta };
+    }
+  }
+
+  throw new Error(ERRO_SEM_CONTA);
+}
+
+export async function contaIdAtual(): Promise<string> {
+  const { contaId } = await resolverContaAtual();
+  return contaId;
+}
+
+// Só chamada por sql()/sql.query() — é o único lugar que de fato precisa
+// do cliente Neon (decifrar + neon() construído e cacheado por contaId,
+// uma vez por processo, nunca por chamada).
+async function obterCliente(resolucao: Resolucao): Promise<Cliente> {
+  const cacheado = clientesPorConta.get(resolucao.contaId);
+  if (cacheado) return cacheado;
+  const conta = resolucao.conta ?? (await buscarContaPorId(resolucao.contaId));
+  if (!conta || !conta.ativo) throw new Error(ERRO_SEM_CONTA);
+  return clienteParaConta(conta);
+}
+
+// Função simples (não `async function`) pra continuar chamável
+// sincronamente como template tag: sql`SELECT ...`.
+function sql(strings: TemplateStringsArray, ...values: unknown[]) {
+  return resolverContaAtual()
+    .then(obterCliente)
+    .then((cliente) => cliente(strings, ...values));
+}
+
+// Única chamada fora de template tag encontrada no projeto (ver
+// biblioteca-juridica-db.ts): placeholders $1/$2 reais em vez de sql``.
+sql.query = (text: string, params?: unknown[]) =>
+  resolverContaAtual()
+    .then(obterCliente)
+    .then((cliente) => cliente.query(text, params));
 
 export default sql;

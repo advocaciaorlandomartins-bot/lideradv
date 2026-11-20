@@ -1,5 +1,5 @@
 import { unstable_cache } from "next/cache";
-import sql from "./db";
+import sql, { comConta, contaIdAtual } from "./db";
 
 export interface EscritorioConfig {
   id: string;
@@ -44,18 +44,47 @@ export interface EscritorioConfig {
 }
 
 // Config do escritório (nome, OAB, logo, formatação de PDF, salário
-// mínimo) é a mesma pra TODOS os usuários e muda raríssimas vezes — mas
-// getEscritorioConfig() era chamada sem cache nenhum em ~22 lugares,
-// incluindo dashboard/layout.tsx (via getBrandingSrcs), ou seja, essa
-// query rodava em TODA navegação de TODA página do dashboard. unstable_cache
-// (compartilhado entre usuários/requisições, diferente do cache() de
-// session.ts que é por-requisição) com revalidateTag("escritorio-config")
-// nos dois pontos que escrevem na tabela (escritorio-actions.ts e a
-// ferramenta "atualizar_escritorio" da Íris em iris-tools.ts) garante
-// que uma alteração aparece na hora pra todo mundo, sem pagar a query em
-// toda navegação enquanto nada mudou.
-export const getEscritorioConfig = unstable_cache(
-  async function getEscritorioConfig(): Promise<EscritorioConfig> {
+// mínimo) é a mesma pra TODOS os usuários de UMA conta e muda raríssimas
+// vezes — mas getEscritorioConfig() era chamada sem cache nenhum em ~22
+// lugares, incluindo dashboard/layout.tsx (via getBrandingSrcs), ou seja,
+// essa query rodava em TODA navegação de TODA página do dashboard.
+// unstable_cache (compartilhado entre usuários/requisições do MESMO
+// processo, diferente do cache() de session.ts que é por-requisição)
+// com revalidateTag/updateTag(escritorioConfigTag(contaId)) nos dois
+// pontos que escrevem na tabela (escritorio-actions.ts e a ferramenta
+// "atualizar_escritorio" da Íris em iris-tools.ts) garante que uma
+// alteração aparece na hora pra todo mundo daquela conta, sem pagar a
+// query em toda navegação enquanto nada mudou.
+//
+// contaId é resolvido FORA da função cacheada (em getEscritorioConfig,
+// abaixo) e passado como argumento pra _getEscritorioConfig — isso é
+// necessário por dois motivos, não só um:
+// 1. cookies()/headers() (via contaIdAtual()) não funcionam de dentro do
+//    corpo de uma função unstable_cache — o Next.js roda esse corpo fora
+//    da árvore de requisição normal, então cookies() lançaria ou veria o
+//    cookie errado. Resolver antes e entrar via comConta(contaId, ...)
+//    reaproveita exatamente o mecanismo já usado pelo cron/webhook em
+//    db.ts (Task 4) pra esse mesmo problema.
+// 2. unstable_cache inclui os argumentos de chamada na chave do cache —
+//    sem contaId como argumento, a MESMA entrada de cache seria servida
+//    pra qualquer conta (vazamento real: conta B lendo a config cacheada
+//    da conta A). Com contaId como argumento, cada conta tem sua própria
+//    entrada.
+//
+// Cada conta também precisa da sua própria tag (pra revalidateTag/
+// updateTag invalidar só a conta certa, nunca o cache de todas de uma
+// vez) — e tags são fixadas no momento em que unstable_cache(...) é
+// chamado, não por chamada da função resultante. Por isso a instância
+// cacheada em si é construída uma vez por contaId (Map abaixo), não uma
+// única vez globalmente.
+export function escritorioConfigTag(contaId: string): string {
+  return `escritorio-config:${contaId}`;
+}
+
+async function _getEscritorioConfig(
+  contaId: string
+): Promise<EscritorioConfig> {
+  return comConta(contaId, async () => {
     const rows = await sql`
     SELECT id::text, nome, oab, oab_uf, cnpj, telefone, email, site,
            endereco, cidade, estado, cep, logo_url, logo_ativo,
@@ -145,10 +174,31 @@ export const getEscritorioConfig = unstable_cache(
         r.fundo_timbrado_ativo ?? DEFAULTS.fundo_timbrado_ativo,
       salario_minimo: r.salario_minimo ?? DEFAULTS.salario_minimo,
     };
-  },
-  ["escritorio-config"],
-  { tags: ["escritorio-config"], revalidate: 300 }
-);
+  });
+}
+
+const cacheadaPorConta = new Map<
+  string,
+  (contaId: string) => Promise<EscritorioConfig>
+>();
+
+function obterCacheada(contaId: string) {
+  let cacheada = cacheadaPorConta.get(contaId);
+  if (!cacheada) {
+    cacheada = unstable_cache(
+      _getEscritorioConfig,
+      ["escritorio-config", contaId],
+      { tags: [escritorioConfigTag(contaId)], revalidate: 300 }
+    );
+    cacheadaPorConta.set(contaId, cacheada);
+  }
+  return cacheada;
+}
+
+export async function getEscritorioConfig(): Promise<EscritorioConfig> {
+  const contaId = await contaIdAtual();
+  return obterCacheada(contaId)(contaId);
+}
 
 /**
  * Aplica o toggle "identificacao_ativo" removendo nome/OAB/CNPJ/contato/

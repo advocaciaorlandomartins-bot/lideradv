@@ -4,6 +4,7 @@ import { revalidatePath, updateTag } from "next/cache";
 import sql from "./db";
 import { getSession } from "./session";
 import { hasPermission } from "./permissoes";
+import { escritorioConfigTag } from "./escritorio-db";
 
 export type ConfigFormState = { error?: string; success?: boolean } | null;
 
@@ -120,6 +121,8 @@ export async function saveEscritorioConfigAction(
   revalidatePath("/dashboard/configuracoes");
   // updateTag (não revalidateTag) porque isso roda dentro de uma Server
   // Action — expira a cache na hora, sem janela de "stale-while-revalidate".
-  updateTag("escritorio-config");
+  // Tag por conta (ver escritorio-db.ts) — nunca invalida a config
+  // cacheada de outra conta.
+  updateTag(escritorioConfigTag(session.contaId));
   return { success: true };
 }

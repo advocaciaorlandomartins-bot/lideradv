@@ -1,5 +1,5 @@
 import { unstable_cache } from "next/cache";
-import sql from "./db";
+import sql, { comConta, contaIdAtual } from "./db";
 import {
   listarCompromissosProximos,
   type Compromisso,
@@ -57,21 +57,30 @@ const TIPO_LABELS: Record<string, string> = {
   alvaras: "Alvará",
 };
 
+// contaId é o 1º parâmetro (resolvido FORA desta função, em
+// getDashboardData, o export abaixo da versão cacheada) por dois
+// motivos: (1) cookies()/headers() não funcionam de dentro do corpo de
+// uma unstable_cache — precisa já chegar resolvido e entrar via
+// comConta(); (2) o Next.js inclui os argumentos de chamada na chave do
+// cache, então contaId aqui é o que garante que a conta B nunca recebe
+// a entrada cacheada da conta A.
 async function _getDashboardData(
+  contaId: string,
   login?: string,
   verTodosClientes = true,
   colaboradorId: string | null = null,
   verTodosControles = true,
   usuarioId: string | null = null
 ) {
-  const [
-    clientesDevedoresResult,
-    lancamentosVencidosResult,
-    proximosControlesResult,
-    aniversariantesResult,
-  ] = await Promise.allSettled([
-    // Clientes com lançamentos de entrada vencidos (agrupados)
-    sql`
+  return comConta(contaId, async () => {
+    const [
+      clientesDevedoresResult,
+      lancamentosVencidosResult,
+      proximosControlesResult,
+      aniversariantesResult,
+    ] = await Promise.allSettled([
+      // Clientes com lançamentos de entrada vencidos (agrupados)
+      sql`
         SELECT
           c.id::text           AS client_id,
           c.name               AS client_name,
@@ -88,8 +97,8 @@ async function _getDashboardData(
         LIMIT 8
       `,
 
-    // Todos os lançamentos vencidos (qualquer tipo), com client_id
-    sql`
+      // Todos os lançamentos vencidos (qualquer tipo), com client_id
+      sql`
         SELECT
           l.id::text                                       AS id,
           l.client_id::text                                AS client_id,
@@ -107,11 +116,11 @@ async function _getDashboardData(
         LIMIT 20
       `,
 
-    // Próximos controles + eventos de processos (UNION) para o mini-calendário
-    // — filtro de ownership (controles_ver_todos / processos_ver_todos via
-    // colaboradorId) adicionado em 2026-10-10, decisão do Orlando de
-    // restringir Controles/Perícias por responsável.
-    sql`
+      // Próximos controles + eventos de processos (UNION) para o mini-calendário
+      // — filtro de ownership (controles_ver_todos / processos_ver_todos via
+      // colaboradorId) adicionado em 2026-10-10, decisão do Orlando de
+      // restringir Controles/Perícias por responsável.
+      sql`
         SELECT
           'ctrl-' || c.id::text                             AS id,
           c.tipo,
@@ -155,11 +164,11 @@ async function _getDashboardData(
         LIMIT 20
       `,
 
-    // Todos os clientes PF com data de aniversário (para filtro por mês no
-    // dashboard) — achado em auditoria de 2026-10-10: sem o filtro de
-    // ownership, mostrava nome/telefone/aniversário de clientes de QUALQUER
-    // colaborador pra quem tem "clientes:ver" sem "clientes_ver_todos".
-    sql`
+      // Todos os clientes PF com data de aniversário (para filtro por mês no
+      // dashboard) — achado em auditoria de 2026-10-10: sem o filtro de
+      // ownership, mostrava nome/telefone/aniversário de clientes de QUALQUER
+      // colaborador pra quem tem "clientes:ver" sem "clientes_ver_todos".
+      sql`
         SELECT
           id::text,
           name,
@@ -182,116 +191,138 @@ async function _getDashboardData(
           EXTRACT(DAY FROM birth_date),
           name
       `,
-  ]);
+    ]);
 
-  const clientesDevedoresRows =
-    clientesDevedoresResult.status === "fulfilled"
-      ? clientesDevedoresResult.value
-      : [];
-  const lancamentosVencidosRows =
-    lancamentosVencidosResult.status === "fulfilled"
-      ? lancamentosVencidosResult.value
-      : [];
-  const proximosControlesRows =
-    proximosControlesResult.status === "fulfilled"
-      ? proximosControlesResult.value
-      : [];
-  const aniversariantesRows =
-    aniversariantesResult.status === "fulfilled"
-      ? aniversariantesResult.value
-      : [];
+    const clientesDevedoresRows =
+      clientesDevedoresResult.status === "fulfilled"
+        ? clientesDevedoresResult.value
+        : [];
+    const lancamentosVencidosRows =
+      lancamentosVencidosResult.status === "fulfilled"
+        ? lancamentosVencidosResult.value
+        : [];
+    const proximosControlesRows =
+      proximosControlesResult.status === "fulfilled"
+        ? proximosControlesResult.value
+        : [];
+    const aniversariantesRows =
+      aniversariantesResult.status === "fulfilled"
+        ? aniversariantesResult.value
+        : [];
 
-  if (clientesDevedoresResult.status === "rejected")
-    console.error(
-      "[dashboard] clientesDevedores:",
-      clientesDevedoresResult.reason
+    if (clientesDevedoresResult.status === "rejected")
+      console.error(
+        "[dashboard] clientesDevedores:",
+        clientesDevedoresResult.reason
+      );
+    if (lancamentosVencidosResult.status === "rejected")
+      console.error(
+        "[dashboard] lancamentosVencidos:",
+        lancamentosVencidosResult.reason
+      );
+    if (proximosControlesResult.status === "rejected")
+      console.error(
+        "[dashboard] proximosControles:",
+        proximosControlesResult.reason
+      );
+    if (aniversariantesResult.status === "rejected")
+      console.error(
+        "[dashboard] aniversariantes:",
+        aniversariantesResult.reason
+      );
+
+    const clientesDevedores: ClienteDevedor[] = clientesDevedoresRows.map(
+      (r) => ({
+        client_id: String(r.client_id),
+        client_name: String(r.client_name),
+        total_vencido: Number(r.total_vencido),
+        count_vencidos: Number(r.count_vencidos),
+        max_dias_atraso: Number(r.max_dias_atraso),
+      })
     );
-  if (lancamentosVencidosResult.status === "rejected")
-    console.error(
-      "[dashboard] lancamentosVencidos:",
-      lancamentosVencidosResult.reason
-    );
-  if (proximosControlesResult.status === "rejected")
-    console.error(
-      "[dashboard] proximosControles:",
-      proximosControlesResult.reason
-    );
-  if (aniversariantesResult.status === "rejected")
-    console.error("[dashboard] aniversariantes:", aniversariantesResult.reason);
 
-  const clientesDevedores: ClienteDevedor[] = clientesDevedoresRows.map(
-    (r) => ({
-      client_id: String(r.client_id),
-      client_name: String(r.client_name),
-      total_vencido: Number(r.total_vencido),
-      count_vencidos: Number(r.count_vencidos),
-      max_dias_atraso: Number(r.max_dias_atraso),
-    })
-  );
-
-  const lancamentosVencidos: LancamentoVencidoDetalhe[] =
-    lancamentosVencidosRows.map((r) => ({
-      id: String(r.id),
-      client_id: r.client_id ? String(r.client_id) : null,
-      client_name: r.client_name ? String(r.client_name) : null,
-      descricao: String(r.descricao),
-      valor: Number(r.valor),
-      data_vencimento: String(r.data_vencimento),
-      dias_atraso: Number(r.dias_atraso),
-    }));
-
-  const proximosControles: ControleDetalhe[] = proximosControlesRows.map(
-    (r) => {
-      const id = String(r.id);
-      const isEvento = id.startsWith("ev-");
-      const processoId = r.processo_id ? String(r.processo_id) : null;
-      return {
-        id,
-        tipo: String(r.tipo),
-        tipo_label: TIPO_LABELS[String(r.tipo)] ?? String(r.tipo),
-        data_evento: String(r.data_evento).slice(0, 10),
+    const lancamentosVencidos: LancamentoVencidoDetalhe[] =
+      lancamentosVencidosRows.map((r) => ({
+        id: String(r.id),
+        client_id: r.client_id ? String(r.client_id) : null,
+        client_name: r.client_name ? String(r.client_name) : null,
         descricao: String(r.descricao),
-        cliente_id: r.cliente_id ? String(r.cliente_id) : null,
-        cliente_nome: r.cliente_nome ? String(r.cliente_nome) : null,
-        processo_id: processoId,
-        processo_numero: r.processo_numero ? String(r.processo_numero) : null,
-        dias_restantes: Number(r.dias_restantes),
-        href: isEvento
-          ? processoId
-            ? `/dashboard/processos/${processoId}`
-            : "/dashboard/processos"
-          : `/dashboard/controles/${id.replace("ctrl-", "")}`,
-      };
-    }
-  );
+        valor: Number(r.valor),
+        data_vencimento: String(r.data_vencimento),
+        dias_atraso: Number(r.dias_atraso),
+      }));
 
-  const aniversariantesTodos: AniversarianteHoje[] = aniversariantesRows.map(
-    (r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      phone: r.phone ? String(r.phone) : null,
-      birth_date: String(r.birth_date),
-    })
-  );
+    const proximosControles: ControleDetalhe[] = proximosControlesRows.map(
+      (r) => {
+        const id = String(r.id);
+        const isEvento = id.startsWith("ev-");
+        const processoId = r.processo_id ? String(r.processo_id) : null;
+        return {
+          id,
+          tipo: String(r.tipo),
+          tipo_label: TIPO_LABELS[String(r.tipo)] ?? String(r.tipo),
+          data_evento: String(r.data_evento).slice(0, 10),
+          descricao: String(r.descricao),
+          cliente_id: r.cliente_id ? String(r.cliente_id) : null,
+          cliente_nome: r.cliente_nome ? String(r.cliente_nome) : null,
+          processo_id: processoId,
+          processo_numero: r.processo_numero ? String(r.processo_numero) : null,
+          dias_restantes: Number(r.dias_restantes),
+          href: isEvento
+            ? processoId
+              ? `/dashboard/processos/${processoId}`
+              : "/dashboard/processos"
+            : `/dashboard/controles/${id.replace("ctrl-", "")}`,
+        };
+      }
+    );
 
-  const compromissosProximos: Compromisso[] = login
-    ? await listarCompromissosProximos(login, 14)
-    : [];
+    const aniversariantesTodos: AniversarianteHoje[] = aniversariantesRows.map(
+      (r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        phone: r.phone ? String(r.phone) : null,
+        birth_date: String(r.birth_date),
+      })
+    );
 
-  return {
-    clientesDevedores,
-    lancamentosVencidos,
-    proximosControles,
-    aniversariantesTodos,
-    compromissosProximos,
-  };
+    const compromissosProximos: Compromisso[] = login
+      ? await listarCompromissosProximos(login, 14)
+      : [];
+
+    return {
+      clientesDevedores,
+      lancamentosVencidos,
+      proximosControles,
+      aniversariantesTodos,
+      compromissosProximos,
+    };
+  });
 }
 
-export const getDashboardData = unstable_cache(
+const _getDashboardDataCached = unstable_cache(
   _getDashboardData,
   ["dashboard-data"],
   { revalidate: 30 }
 );
+
+export async function getDashboardData(
+  login?: string,
+  verTodosClientes = true,
+  colaboradorId: string | null = null,
+  verTodosControles = true,
+  usuarioId: string | null = null
+) {
+  const contaId = await contaIdAtual();
+  return _getDashboardDataCached(
+    contaId,
+    login,
+    verTodosClientes,
+    colaboradorId,
+    verTodosControles,
+    usuarioId
+  );
+}
 
 export interface AlertaPrevidenciario {
   id: string;
@@ -304,11 +335,16 @@ export interface AlertaPrevidenciario {
   dias: number;
 }
 
+// contaId: mesmo motivo de _getDashboardData acima (comConta por causa
+// de cookies()/headers() dentro de unstable_cache; argumento de chamada
+// pra variar a chave de cache por conta).
 async function _getAlertasPrevidenciarios(
+  contaId: string,
   verTodos: boolean,
   colaboradorId: string | null
 ): Promise<AlertaPrevidenciario[]> {
-  const rows = await sql`
+  return comConta(contaId, async () => {
+    const rows = await sql`
     SELECT
       p.id::text           AS processo_id,
       p.client_id::text    AS client_id,
@@ -347,16 +383,17 @@ async function _getAlertasPrevidenciarios(
     LIMIT 15
   `;
 
-  return rows.map((r) => ({
-    id: `${r.tipo}-${r.processo_id}`,
-    tipo: r.tipo as "dcb_proxima" | "indeferimento",
-    processo_id: String(r.processo_id),
-    client_id: String(r.client_id),
-    client_name: String(r.client_name),
-    tipo_acao: String(r.tipo_acao),
-    data_ref: String(r.data_ref),
-    dias: Number(r.dias),
-  }));
+    return rows.map((r) => ({
+      id: `${r.tipo}-${r.processo_id}`,
+      tipo: r.tipo as "dcb_proxima" | "indeferimento",
+      processo_id: String(r.processo_id),
+      client_id: String(r.client_id),
+      client_name: String(r.client_name),
+      tipo_acao: String(r.tipo_acao),
+      data_ref: String(r.data_ref),
+      dias: Number(r.dias),
+    }));
+  });
 }
 
 // Achado em auditoria de 2026-10-10: sem os parâmetros verTodos/colaboradorId
@@ -364,10 +401,19 @@ async function _getAlertasPrevidenciarios(
 // cliente + tipo de ação + DCB/indeferimento de processos de QUALQUER
 // colaborador — exatamente o dado que a própria tela do processo esconde de
 // quem não é responsável e não tem processos_ver_todos. unstable_cache varia
-// a chave pelos argumentos passados à função, então isso já cacheia
-// corretamente por combinação de (verTodos, colaboradorId).
-export const getAlertasPrevidenciarios = unstable_cache(
+// a chave pelos argumentos passados à função (agora incluindo contaId),
+// então isso já cacheia corretamente por combinação de (contaId, verTodos,
+// colaboradorId) — nunca cruza conta.
+const _getAlertasPrevidenciariosCached = unstable_cache(
   _getAlertasPrevidenciarios,
   ["alertas-previdenciarios"],
   { revalidate: 60 }
 );
+
+export async function getAlertasPrevidenciarios(
+  verTodos: boolean,
+  colaboradorId: string | null
+): Promise<AlertaPrevidenciario[]> {
+  const contaId = await contaIdAtual();
+  return _getAlertasPrevidenciariosCached(contaId, verTodos, colaboradorId);
+}

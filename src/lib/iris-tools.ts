@@ -8,6 +8,7 @@ import { hasPermission } from "./permissoes";
 import { getColaboradorIdForUser } from "./usuarios-db";
 import { podeAcessarCliente } from "./acesso";
 import { getTipoConfig } from "./controles-types";
+import { escritorioConfigTag } from "./escritorio-db";
 import type { SessionUser } from "./session";
 
 // Rótulo amigável exibido na tela como "trace" de consultas (ex: "Consultou o
@@ -1344,8 +1345,9 @@ async function executarFerramentaIrisInterno(
       // revalidateTag (não updateTag) porque isso roda a partir de uma
       // Route Handler (/api/iris/chat), não de uma Server Action — updateTag
       // só funciona dentro de Server Actions. { expire: 0 } expira na hora,
-      // sem janela de stale-while-revalidate.
-      revalidateTag("escritorio-config", { expire: 0 });
+      // sem janela de stale-while-revalidate. Tag por conta (ver
+      // escritorio-db.ts) — nunca invalida a config cacheada de outra conta.
+      revalidateTag(escritorioConfigTag(session.contaId), { expire: 0 });
       return JSON.stringify({
         ok: true,
         mensagem: `${campo} atualizado para "${valor}"`,

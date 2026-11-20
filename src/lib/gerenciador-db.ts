@@ -1,5 +1,5 @@
 import { unstable_cache } from "next/cache";
-import sql from "./db";
+import sql, { comConta, contaIdAtual } from "./db";
 import { TIPOS_CONTROLE } from "./controles-types";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -229,30 +229,35 @@ function tipoLabelShort(tipo: string): string {
 
 // ── Main Query ────────────────────────────────────────────────────────────────
 
-async function _getGerenciadorData(): Promise<GerenciadorData> {
-  const [
-    kpisRows,
-    mesRows,
-    vencidosRows,
-    proximosRows,
-    countsRows,
-    topClientesRows,
-    processosTipoRows,
-    controlesTipoRows,
-    categoriasRows,
-    novosClientesRows,
-    crmCountsRows,
-    crmEstagioRows,
-    crmTarefasRows,
-    crmAreaRows,
-    producaoEstagioRows,
-    producaoUrgentesRows,
-    equipeUsuariosRows,
-    equipeTarefasRows,
-    equipeControlesRows,
-  ] = await Promise.all([
-    // 1. KPIs financeiros
-    sql`
+// contaId: mesmo motivo de dashboard-db.ts (comConta por causa de
+// cookies()/headers() dentro de unstable_cache; argumento de chamada pra
+// variar a chave de cache por conta, impedindo conta B ler o dashboard
+// cacheado da conta A).
+async function _getGerenciadorData(contaId: string): Promise<GerenciadorData> {
+  return comConta(contaId, async () => {
+    const [
+      kpisRows,
+      mesRows,
+      vencidosRows,
+      proximosRows,
+      countsRows,
+      topClientesRows,
+      processosTipoRows,
+      controlesTipoRows,
+      categoriasRows,
+      novosClientesRows,
+      crmCountsRows,
+      crmEstagioRows,
+      crmTarefasRows,
+      crmAreaRows,
+      producaoEstagioRows,
+      producaoUrgentesRows,
+      equipeUsuariosRows,
+      equipeTarefasRows,
+      equipeControlesRows,
+    ] = await Promise.all([
+      // 1. KPIs financeiros
+      sql`
       SELECT
         COALESCE(SUM(valor) FILTER (
           WHERE tipo = 'entrada' AND status = 'pago'
@@ -282,8 +287,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       WHERE status != 'cancelado'
     `,
 
-    // 2. Receitas/despesas por mês (12 meses)
-    sql`
+      // 2. Receitas/despesas por mês (12 meses)
+      sql`
       SELECT
         to_char(date_trunc('month', data_vencimento), 'YYYY-MM') AS mes,
         COALESCE(SUM(valor) FILTER (WHERE tipo = 'entrada'), 0) AS receitas,
@@ -295,8 +300,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       ORDER BY mes ASC
     `,
 
-    // 3. Lançamentos vencidos
-    sql`
+      // 3. Lançamentos vencidos
+      sql`
       SELECT
         l.id::text,
         l.descricao,
@@ -314,8 +319,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 20
     `,
 
-    // 4. Próximos controles (14 dias) — status IS NULL = pendente
-    sql`
+      // 4. Próximos controles (14 dias) — status IS NULL = pendente
+      sql`
       SELECT
         c.id::text,
         c.tipo,
@@ -338,8 +343,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 20
     `,
 
-    // 5. Contagens gerais
-    sql`
+      // 5. Contagens gerais
+      sql`
       SELECT
         (SELECT COUNT(*)::int FROM clients WHERE deleted_at IS NULL)      AS total_clientes,
         (SELECT COUNT(*)::int FROM processos WHERE deleted_at IS NULL)    AS total_processos,
@@ -353,8 +358,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
            AND data_vencimento < (NOW() AT TIME ZONE 'America/Sao_Paulo')::date)   AS vencidos_count
     `,
 
-    // 6. Top 5 clientes por receita recebida
-    sql`
+      // 6. Top 5 clientes por receita recebida
+      sql`
       SELECT cl.id::text AS id, cl.name, SUM(l.valor)::numeric AS receita
       FROM lancamentos l
       JOIN clients cl ON cl.id = l.client_id
@@ -364,8 +369,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 5
     `,
 
-    // 7. Processos por tipo de ação
-    sql`
+      // 7. Processos por tipo de ação
+      sql`
       SELECT tipo_acao AS label, COUNT(*)::int AS count
       FROM processos
       WHERE deleted_at IS NULL
@@ -374,8 +379,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 8
     `,
 
-    // 8. Controles pendentes por tipo
-    sql`
+      // 8. Controles pendentes por tipo
+      sql`
       SELECT tipo AS label, COUNT(*)::int AS count
       FROM controles
       WHERE status IS NULL
@@ -383,8 +388,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       ORDER BY count DESC
     `,
 
-    // 9. Receitas recebidas por categoria
-    sql`
+      // 9. Receitas recebidas por categoria
+      sql`
       SELECT
         COALESCE(categoria, 'Sem categoria') AS categoria,
         SUM(valor)::numeric AS total
@@ -395,8 +400,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 8
     `,
 
-    // 10. Novos clientes por mês (12 meses)
-    sql`
+      // 10. Novos clientes por mês (12 meses)
+      sql`
       SELECT
         to_char(date_trunc('month', created_at), 'YYYY-MM') AS mes,
         COUNT(*)::int AS count
@@ -407,8 +412,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       ORDER BY mes ASC
     `,
 
-    // 11. CRM — contagens gerais
-    sql`
+      // 11. CRM — contagens gerais
+      sql`
       SELECT
         COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE estagio NOT IN ('fechado','perdido'))::int AS ativos,
@@ -426,16 +431,16 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       FROM crm_leads
     `,
 
-    // 12. CRM — leads por estágio
-    sql`
+      // 12. CRM — leads por estágio
+      sql`
       SELECT estagio, COUNT(*)::int AS count
       FROM crm_leads
       GROUP BY estagio
       ORDER BY count DESC
     `,
 
-    // 13. CRM — tarefas próximas + vencidas (próximos 7 dias + atrasadas)
-    sql`
+      // 13. CRM — tarefas próximas + vencidas (próximos 7 dias + atrasadas)
+      sql`
       SELECT
         t.id::text,
         t.titulo,
@@ -454,8 +459,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 15
     `,
 
-    // 14. CRM — leads por área de interesse
-    sql`
+      // 14. CRM — leads por área de interesse
+      sql`
       SELECT
         COALESCE(area_interesse, 'Sem área') AS area,
         COUNT(*)::int AS count
@@ -466,8 +471,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 8
     `,
 
-    // 15. Produção — contagens por estágio
-    sql`
+      // 15. Produção — contagens por estágio
+      sql`
       SELECT
         estagio_producao,
         COUNT(*)::int AS count,
@@ -487,8 +492,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       END
     `,
 
-    // 16. Produção — casos com mais tempo parados (não arquivados)
-    sql`
+      // 16. Produção — casos com mais tempo parados (não arquivados)
+      sql`
       SELECT
         p.id::text,
         c.name AS client_name,
@@ -503,16 +508,16 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       LIMIT 8
     `,
 
-    // 17. Equipe — usuários ativos
-    sql`
+      // 17. Equipe — usuários ativos
+      sql`
       SELECT id::text, login, nome, categoria
       FROM usuarios
       WHERE ativo = TRUE
       ORDER BY nome ASC
     `,
 
-    // 18. Equipe — tarefas pendentes por responsável
-    sql`
+      // 18. Equipe — tarefas pendentes por responsável
+      sql`
       SELECT
         t.id::text, t.titulo, t.responsavel, t.prioridade, t.prazo::text, t.status,
         t.processo_id::text, t.client_id::text,
@@ -525,8 +530,8 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       ORDER BY t.responsavel, t.prazo ASC NULLS LAST
     `,
 
-    // 19. Equipe — controles pendentes por responsável
-    sql`
+      // 19. Equipe — controles pendentes por responsável
+      sql`
       SELECT
         ec.id::text, ec.descricao, ec.tipo, ec.data_evento::text,
         ec.responsavel_id::text,
@@ -539,193 +544,201 @@ async function _getGerenciadorData(): Promise<GerenciadorData> {
       WHERE ec.status IS NULL OR ec.status = 'em_andamento'
       ORDER BY u.login, ec.data_evento ASC NULLS LAST
     `,
-  ]);
+    ]);
 
-  const kr = kpisRows[0];
-  const kpis: FinanceiroKpis = {
-    recebidoMes: Number(kr.recebido_mes),
-    pagoMes: Number(kr.pago_mes),
-    saldoMes: Number(kr.recebido_mes) - Number(kr.pago_mes),
-    aReceber: Number(kr.a_receber),
-    aReceberMes: Number(kr.a_receber_mes),
-    aPagar: Number(kr.a_pagar),
-    recebidoAno: Number(kr.recebido_ano),
-    pagoAno: Number(kr.pago_ano),
-    vencidosValor: Number(kr.vencidos_valor),
-    vencidosCount: Number(kr.vencidos_count),
-  };
+    const kr = kpisRows[0];
+    const kpis: FinanceiroKpis = {
+      recebidoMes: Number(kr.recebido_mes),
+      pagoMes: Number(kr.pago_mes),
+      saldoMes: Number(kr.recebido_mes) - Number(kr.pago_mes),
+      aReceber: Number(kr.a_receber),
+      aReceberMes: Number(kr.a_receber_mes),
+      aPagar: Number(kr.a_pagar),
+      recebidoAno: Number(kr.recebido_ano),
+      pagoAno: Number(kr.pago_ano),
+      vencidosValor: Number(kr.vencidos_valor),
+      vencidosCount: Number(kr.vencidos_count),
+    };
 
-  const cr = countsRows[0];
-  const counts: Counts = {
-    totalClientes: Number(cr.total_clientes),
-    totalProcessos: Number(cr.total_processos),
-    totalColaboradores: Number(cr.total_colaboradores),
-    controlesProximos: Number(cr.controles_proximos),
-    vencidosCount: Number(cr.vencidos_count),
-  };
+    const cr = countsRows[0];
+    const counts: Counts = {
+      totalClientes: Number(cr.total_clientes),
+      totalProcessos: Number(cr.total_processos),
+      totalColaboradores: Number(cr.total_colaboradores),
+      controlesProximos: Number(cr.controles_proximos),
+      vencidosCount: Number(cr.vencidos_count),
+    };
 
-  const ESTAGIO_LABELS: Record<string, string> = {
-    novo_contato: "Novo Contato",
-    consulta_agendada: "Consulta Agendada",
-    em_analise: "Em Análise",
-    proposta_enviada: "Proposta Enviada",
-    fechado: "Fechado",
-    perdido: "Perdido",
-  };
+    const ESTAGIO_LABELS: Record<string, string> = {
+      novo_contato: "Novo Contato",
+      consulta_agendada: "Consulta Agendada",
+      em_analise: "Em Análise",
+      proposta_enviada: "Proposta Enviada",
+      fechado: "Fechado",
+      perdido: "Perdido",
+    };
 
-  const cc = crmCountsRows[0] ?? {};
-  const crmFechados = Number(cc.fechados ?? 0);
-  const crmPerdidos = Number(cc.perdidos ?? 0);
-  const crmConvertidos = crmFechados + crmPerdidos;
-  const crm: CrmStats = {
-    leadsTotal: Number(cc.total ?? 0),
-    leadsAtivos: Number(cc.ativos ?? 0),
-    leadsMes: Number(cc.leads_mes ?? 0),
-    leadsFechados: crmFechados,
-    taxaConversao:
-      crmConvertidos > 0 ? (crmFechados / crmConvertidos) * 100 : 0,
-    tarefasVencidas: Number(cc.tarefas_vencidas ?? 0),
-    tarefasProximas7d: Number(cc.tarefas_proximas_7d ?? 0),
-    leadsPorEstagio: crmEstagioRows.map((r) => ({
-      estagio: String(r.estagio),
-      label: ESTAGIO_LABELS[String(r.estagio)] ?? String(r.estagio),
-      count: Number(r.count),
-    })),
-    tarefasProximas: crmTarefasRows.map((r) => ({
-      id: String(r.id),
-      titulo: String(r.titulo),
-      lead_id: String(r.lead_id),
-      lead_nome: String(r.lead_nome),
-      data_vencimento: String(r.data_vencimento),
-      dias_restantes: Number(r.dias_restantes),
-      responsavel_nome: r.responsavel_nome ? String(r.responsavel_nome) : null,
-    })),
-    leadsPorArea: crmAreaRows.map((r) => ({
-      area: String(r.area),
-      count: Number(r.count),
-    })),
-  };
-
-  const producaoPorEstagio = producaoEstagioRows.map((r) => ({
-    estagio: String(r.estagio_producao),
-    count: Number(r.count),
-    max_dias: Number(r.max_dias),
-  }));
-
-  const producao: ProducaoStats = {
-    porEstagio: producaoPorEstagio,
-    totalAtivos: producaoPorEstagio
-      .filter((e) => e.estagio !== "arquivado")
-      .reduce((s, e) => s + e.count, 0),
-    casosUrgentes: producaoUrgentesRows.map((r) => ({
-      id: String(r.id),
-      client_name: String(r.client_name),
-      tipo_acao: String(r.tipo_acao),
-      estagio_producao: String(r.estagio_producao),
-      dias_no_estagio: Number(r.dias_no_estagio),
-    })),
-  };
-
-  return {
-    kpis,
-    receitasPorMes: fillMonths(
-      mesRows.map((r) => ({
-        mes: String(r.mes),
-        receitas: Number(r.receitas),
-        despesas: Number(r.despesas),
-      }))
-    ),
-    vencidos: vencidosRows.map((r) => ({
-      id: String(r.id),
-      descricao: String(r.descricao),
-      valor: Number(r.valor),
-      tipo: r.tipo as "entrada" | "saida",
-      data_vencimento: String(r.data_vencimento),
-      client_name: r.client_name ? String(r.client_name) : null,
-      client_id: r.client_id ? String(r.client_id) : null,
-      dias_atraso: Number(r.dias_atraso),
-    })),
-    proximosControles: proximosRows.map((r) => ({
-      id: String(r.id),
-      tipo: String(r.tipo),
-      tipo_label: tipoLabelShort(String(r.tipo)),
-      data_evento: String(r.data_evento).slice(0, 10),
-      descricao: String(r.descricao),
-      cliente_nome: r.cliente_nome ? String(r.cliente_nome) : null,
-      processo_numero: r.processo_numero ? String(r.processo_numero) : null,
-      cliente_id: r.cliente_id ? String(r.cliente_id) : null,
-      processo_id: r.processo_id ? String(r.processo_id) : null,
-      dias_restantes: Number(r.dias_restantes),
-    })),
-    counts,
-    topClientes: topClientesRows.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      receita: Number(r.receita),
-    })),
-    processosPorTipo: processosTipoRows.map((r) => ({
-      label: String(r.label),
-      count: Number(r.count),
-    })),
-    controlesPorTipo: controlesTipoRows.map((r) => ({
-      label: tipoLabelShort(String(r.label)),
-      count: Number(r.count),
-    })),
-    receitasPorCategoria: categoriasRows.map((r) => ({
-      categoria: String(r.categoria),
-      total: Number(r.total),
-    })),
-    novosClientesPorMes: fillClienteMonths(
-      novosClientesRows.map((r) => ({
-        mes: String(r.mes),
+    const cc = crmCountsRows[0] ?? {};
+    const crmFechados = Number(cc.fechados ?? 0);
+    const crmPerdidos = Number(cc.perdidos ?? 0);
+    const crmConvertidos = crmFechados + crmPerdidos;
+    const crm: CrmStats = {
+      leadsTotal: Number(cc.total ?? 0),
+      leadsAtivos: Number(cc.ativos ?? 0),
+      leadsMes: Number(cc.leads_mes ?? 0),
+      leadsFechados: crmFechados,
+      taxaConversao:
+        crmConvertidos > 0 ? (crmFechados / crmConvertidos) * 100 : 0,
+      tarefasVencidas: Number(cc.tarefas_vencidas ?? 0),
+      tarefasProximas7d: Number(cc.tarefas_proximas_7d ?? 0),
+      leadsPorEstagio: crmEstagioRows.map((r) => ({
+        estagio: String(r.estagio),
+        label: ESTAGIO_LABELS[String(r.estagio)] ?? String(r.estagio),
         count: Number(r.count),
-      }))
-    ),
-    crm,
-    producao,
-    equipe: equipeUsuariosRows.map((u) => {
-      const login = String(u.login);
-      const uid = String(u.id);
-      return {
-        id: uid,
-        login,
-        nome: String(u.nome),
-        categoria: String(u.categoria),
-        tarefas: equipeTarefasRows
-          .filter((t) => String(t.responsavel) === login)
-          .map((t) => ({
-            id: String(t.id),
-            titulo: String(t.titulo),
-            prioridade: String(t.prioridade),
-            status: String(t.status),
-            prazo: t.prazo ? String(t.prazo).slice(0, 10) : null,
-            processo_numero: t.processo_numero
-              ? String(t.processo_numero)
-              : null,
-            client_name: t.client_name ? String(t.client_name) : null,
-            processo_id: t.processo_id ? String(t.processo_id) : null,
-            client_id: t.client_id ? String(t.client_id) : null,
-          })),
-        controles: equipeControlesRows
-          .filter((c) => String(c.responsavel_id) === uid)
-          .map((c) => ({
-            id: String(c.id),
-            descricao: String(c.descricao),
-            tipo: String(c.tipo),
-            data_evento: c.data_evento
-              ? String(c.data_evento).slice(0, 10)
-              : null,
-            client_name: c.client_name ? String(c.client_name) : null,
-            processo_id: c.processo_id ? String(c.processo_id) : null,
-            client_id: c.client_id ? String(c.client_id) : null,
-          })),
-      };
-    }),
-  };
+      })),
+      tarefasProximas: crmTarefasRows.map((r) => ({
+        id: String(r.id),
+        titulo: String(r.titulo),
+        lead_id: String(r.lead_id),
+        lead_nome: String(r.lead_nome),
+        data_vencimento: String(r.data_vencimento),
+        dias_restantes: Number(r.dias_restantes),
+        responsavel_nome: r.responsavel_nome
+          ? String(r.responsavel_nome)
+          : null,
+      })),
+      leadsPorArea: crmAreaRows.map((r) => ({
+        area: String(r.area),
+        count: Number(r.count),
+      })),
+    };
+
+    const producaoPorEstagio = producaoEstagioRows.map((r) => ({
+      estagio: String(r.estagio_producao),
+      count: Number(r.count),
+      max_dias: Number(r.max_dias),
+    }));
+
+    const producao: ProducaoStats = {
+      porEstagio: producaoPorEstagio,
+      totalAtivos: producaoPorEstagio
+        .filter((e) => e.estagio !== "arquivado")
+        .reduce((s, e) => s + e.count, 0),
+      casosUrgentes: producaoUrgentesRows.map((r) => ({
+        id: String(r.id),
+        client_name: String(r.client_name),
+        tipo_acao: String(r.tipo_acao),
+        estagio_producao: String(r.estagio_producao),
+        dias_no_estagio: Number(r.dias_no_estagio),
+      })),
+    };
+
+    return {
+      kpis,
+      receitasPorMes: fillMonths(
+        mesRows.map((r) => ({
+          mes: String(r.mes),
+          receitas: Number(r.receitas),
+          despesas: Number(r.despesas),
+        }))
+      ),
+      vencidos: vencidosRows.map((r) => ({
+        id: String(r.id),
+        descricao: String(r.descricao),
+        valor: Number(r.valor),
+        tipo: r.tipo as "entrada" | "saida",
+        data_vencimento: String(r.data_vencimento),
+        client_name: r.client_name ? String(r.client_name) : null,
+        client_id: r.client_id ? String(r.client_id) : null,
+        dias_atraso: Number(r.dias_atraso),
+      })),
+      proximosControles: proximosRows.map((r) => ({
+        id: String(r.id),
+        tipo: String(r.tipo),
+        tipo_label: tipoLabelShort(String(r.tipo)),
+        data_evento: String(r.data_evento).slice(0, 10),
+        descricao: String(r.descricao),
+        cliente_nome: r.cliente_nome ? String(r.cliente_nome) : null,
+        processo_numero: r.processo_numero ? String(r.processo_numero) : null,
+        cliente_id: r.cliente_id ? String(r.cliente_id) : null,
+        processo_id: r.processo_id ? String(r.processo_id) : null,
+        dias_restantes: Number(r.dias_restantes),
+      })),
+      counts,
+      topClientes: topClientesRows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        receita: Number(r.receita),
+      })),
+      processosPorTipo: processosTipoRows.map((r) => ({
+        label: String(r.label),
+        count: Number(r.count),
+      })),
+      controlesPorTipo: controlesTipoRows.map((r) => ({
+        label: tipoLabelShort(String(r.label)),
+        count: Number(r.count),
+      })),
+      receitasPorCategoria: categoriasRows.map((r) => ({
+        categoria: String(r.categoria),
+        total: Number(r.total),
+      })),
+      novosClientesPorMes: fillClienteMonths(
+        novosClientesRows.map((r) => ({
+          mes: String(r.mes),
+          count: Number(r.count),
+        }))
+      ),
+      crm,
+      producao,
+      equipe: equipeUsuariosRows.map((u) => {
+        const login = String(u.login);
+        const uid = String(u.id);
+        return {
+          id: uid,
+          login,
+          nome: String(u.nome),
+          categoria: String(u.categoria),
+          tarefas: equipeTarefasRows
+            .filter((t) => String(t.responsavel) === login)
+            .map((t) => ({
+              id: String(t.id),
+              titulo: String(t.titulo),
+              prioridade: String(t.prioridade),
+              status: String(t.status),
+              prazo: t.prazo ? String(t.prazo).slice(0, 10) : null,
+              processo_numero: t.processo_numero
+                ? String(t.processo_numero)
+                : null,
+              client_name: t.client_name ? String(t.client_name) : null,
+              processo_id: t.processo_id ? String(t.processo_id) : null,
+              client_id: t.client_id ? String(t.client_id) : null,
+            })),
+          controles: equipeControlesRows
+            .filter((c) => String(c.responsavel_id) === uid)
+            .map((c) => ({
+              id: String(c.id),
+              descricao: String(c.descricao),
+              tipo: String(c.tipo),
+              data_evento: c.data_evento
+                ? String(c.data_evento).slice(0, 10)
+                : null,
+              client_name: c.client_name ? String(c.client_name) : null,
+              processo_id: c.processo_id ? String(c.processo_id) : null,
+              client_id: c.client_id ? String(c.client_id) : null,
+            })),
+        };
+      }),
+    };
+  });
 }
 
-export const getGerenciadorData = unstable_cache(
+const _getGerenciadorDataCached = unstable_cache(
   _getGerenciadorData,
   ["gerenciador-data"],
   { revalidate: 30 }
 );
+
+export async function getGerenciadorData(): Promise<GerenciadorData> {
+  const contaId = await contaIdAtual();
+  return _getGerenciadorDataCached(contaId);
+}

@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { after } from "next/server";
-import sql from "./db";
+import sql, { comConta } from "./db";
 import { resolvePermissoes, type Permissoes } from "./permissoes";
 import { signSessionCookie, verifySessionCookie } from "./session-cookie";
 
@@ -109,10 +109,24 @@ export const getSession = cache(
       ? new Date(row.ultimo_acesso).getTime()
       : 0;
     if (Date.now() - ultimoAcessoMs > THROTTLE_ULTIMO_ACESSO_MS) {
+      // getSession() roda tanto em render (Server Component — page/layout)
+      // quanto em Server Action/Route Handler. after() só pode usar
+      // cookies()/headers() quando foi chamado a partir de uma Server
+      // Action/Route Handler — durante render, o contexto da requisição já
+      // não existe mais quando o callback de after() de fato roda. sql()
+      // sem override cai pra cookies() em toda chamada (Task 4), então
+      // resolve contaId AQUI, fora do after() (onde cookies() ainda é
+      // seguro: é o cookie que a própria verifySessionCookie() acima já
+      // validou), e entra via comConta dentro do after() — nunca deixa o
+      // sql() de dentro do callback tentar ler cookies() de novo.
+      const contaId = data.contaId;
       after(async () => {
-        await sql`UPDATE usuarios SET ultimo_acesso = NOW() WHERE id = ${id}::uuid`.catch(
-          () => {}
-        );
+        if (!contaId) return; // cookie antigo (pré-contaId) — não atualiza
+        await comConta(contaId, async () => {
+          await sql`UPDATE usuarios SET ultimo_acesso = NOW() WHERE id = ${id}::uuid`.catch(
+            () => {}
+          );
+        });
       });
     }
 

@@ -578,6 +578,19 @@ git add src/lib/integracoes-jwt.ts src/lib/integracoes-jwt.test.ts src/app/api/i
 git commit -m "feat: login por slug e integrações PrevBot por conta"
 ```
 
+- [ ] **Step 9 (added during Task 6's own review — a whole sub-namespace of production routes has the identical pre-existing bug, not just `prevbot/usuario`): fix the other 7 `prevbot/*` routes the same way.**
+
+`src/app/api/integracoes/prevbot/{route.ts, agenda, cliente-por-telefone, colaboradores, compromisso-confirmar, contrato, documento-cliente}/route.ts` (7 files; `route.ts` itself is the main lead-intake webhook) all have the exact same `authOk()` function `prevbot/usuario/route.ts` had before this task: a Bearer token compared via `timingSafeEqual` against the single global `process.env.PREVBOT_API_KEY`, then calling `sql` with no cookie, no bearer JWT (it's a raw key, not the signed token `/api/integracoes/auth/token` issues), and no `comConta` override. Every one of these will throw "nenhuma conta resolvida" on first use once this branch ships — these are core, actively-used production endpoints (lead creation, contract generation, agenda, colaboradores sync, client-by-phone lookup), so this is a real deploy blocker, not a cosmetic gap. (For contrast: `src/app/api/integracoes/{agenda,colaboradores,financeiro/*}/route.ts` — a separate, non-`prevbot`-prefixed set of routes — already use `getIntegracoesAuth(req)`, the signed-JWT path, and need NO change here; they pick up `contaId` automatically once this task's JWT payload change ships.)
+
+For each of the 7 files: replace `authOk()`'s `timingSafeEqual(token, PREVBOT_API_KEY)` check with the same `buscarContaPorApiKeyHash(hashApiKey(token))` lookup this task already added to `prevbot/usuario/route.ts`, then wrap each route's existing handler body (everything after the auth check — the logic itself must not change) in `comConta(conta.id, async () => { ...existing body... })`. This is the identical, mechanical fix repeated 7 times — no file-specific judgment needed, dispatch as one batch.
+
+- [ ] **Step 10: Run `tsc --noEmit` and `npm run build` (must stay clean), manually verify at least one of the 7 routes against the real controlling-conta key (once backfilled — ask the controller if `contas.prevbot_api_key_hash` is set yet) actually returns success instead of 401**, then commit:
+
+```bash
+git add src/app/api/integracoes/prevbot
+git commit -m "fix: as outras 7 rotas prevbot/* resolvem conta pela chave, não mais pelo segredo global"
+```
+
 ---
 
 ## Phase 4 — Cron jobs and webhooks keep working, per the spec's split

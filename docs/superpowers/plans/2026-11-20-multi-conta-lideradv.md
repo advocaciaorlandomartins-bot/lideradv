@@ -451,7 +451,7 @@ git commit -m "feat: login resolve a conta controladora antes de autenticar"
 
 ## Phase 3 — Bootstrap paths (login by slug, PrevBot integration token)
 
-### Task 6: Login page accepts a slug; PrevBot integration token carries `contaId`
+### Task 6: Login page accepts a slug; both PrevBot integration entry points carry `contaId`
 
 **Files:**
 
@@ -459,12 +459,13 @@ git commit -m "feat: login resolve a conta controladora antes de autenticar"
 - Modify: `src/components/login-form.tsx` (pass the slug through to `loginAction`, e.g. as a hidden field or bound argument — exact wiring left to the implementer, the server action's new parameter is the only fixed interface)
 - Modify: `src/lib/integracoes-jwt.ts` (`IntegracoesTokenPayload` gains `contaId: string`; `jwtSign`/`jwtVerify` unchanged otherwise)
 - Modify: `src/app/api/integracoes/auth/token/route.ts` (resolve conta by hashed `api_key` instead of comparing against the single `PREVBOT_API_KEY` env var)
+- Modify: `src/app/api/integracoes/prevbot/usuario/route.ts` (found during Task 2's execution, not in the original design doc: a second, independent PrevBot-facing bootstrap route — WhatsApp messages from a colaborador get bridged to the Íris AI assistant here. It authenticates via its own `authOk()`, a raw `timingSafeEqual` against the single global `PREVBOT_API_KEY` — same problem `/api/integracoes/auth/token` had, just a different endpoint. It never calls `getSession()`/`getIntegracoesAuth()`; it builds a `SessionUser`-shaped object inline inside `resolverSessionPorTelefone()` from a direct, un-scoped `sql` query matching the sender's phone against `colaboradores`/`usuarios`. Once Task 4 ships, this route's `sql` calls have no cookie, no bearer JWT, and no `comConta` override — they will throw immediately. Fix: replace `authOk()`'s global-key check with the same `buscarContaPorApiKeyHash(hashApiKey(...))` lookup as the token route, then wrap the rest of the `POST` handler's body (the existing `resolverSessionPorTelefone` call, rate-limiting, `executarIris`, everything) in `comConta(conta.id, async () => { ...existing body... })`.)
 - Test: `src/lib/integracoes-jwt.test.ts` (payload round-trip including `contaId` — likely already covered if this file had no tests before; write a minimal one)
 
 **Interfaces:**
 
 - Consumes: `buscarContaPorApiKeyHash` (Task 3), `comConta` (Task 4), `hashApiKey` (Task 1).
-- Produces: `/api/integracoes/auth/token`'s success response is unchanged in shape; internally, the issued JWT now embeds `contaId`.
+- Produces: `/api/integracoes/auth/token`'s success response is unchanged in shape; internally, the issued JWT now embeds `contaId`. `/api/integracoes/prevbot/usuario` keeps its exact request/response shape (PrevBot's webhook payload and the `{ok, acao, resposta}` reply) — only its internal auth check and db-context wrapping change; `resolverSessionPorTelefone`'s own logic and return type are untouched.
 
 - [ ] **Step 1: Write the failing test for the JWT payload**
 
@@ -510,15 +511,19 @@ Expected: PASS
 
 Move `page.tsx` into the catch-all folder; read `params.slug?.[0]` and pass to `LoginForm`/`loginAction`.
 
-- [ ] **Step 6: Manually verify**
+- [ ] **Step 6: Apply the same fix to `/api/integracoes/prevbot/usuario/route.ts`**
 
-Log in via `/login` (controlling conta, unchanged). Attempt `/login/nonexistent-slug` with any credentials — must fail with the generic error, never a stack trace or a distinguishing message.
+Replace `authOk()`'s `timingSafeEqual(token, process.env.PREVBOT_API_KEY)` check with `buscarContaPorApiKeyHash(hashApiKey(token))` (same lookup Step 3 just used); on no match, keep returning the existing 401. Wrap the body of `POST` (everything from `resolverSessionPorTelefone(body.telefone)` onward) in `comConta(conta.id, async () => { ...existing body... })`.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 7: Manually verify**
+
+Log in via `/login` (controlling conta, unchanged). Attempt `/login/nonexistent-slug` with any credentials — must fail with the generic error, never a stack trace or a distinguishing message. Separately, call `/api/integracoes/prevbot/usuario` with the controlling conta's PrevBot key and a known colaborador phone number — confirm it still resolves the session and gets an Íris reply, same as before this task.
+
+- [ ] **Step 8: Commit**
 
 ```bash
-git add src/lib/integracoes-jwt.ts src/lib/integracoes-jwt.test.ts src/app/api/integracoes/auth/token/route.ts src/app/login src/components/login-form.tsx
-git commit -m "feat: login por slug e token de integração por conta"
+git add src/lib/integracoes-jwt.ts src/lib/integracoes-jwt.test.ts src/app/api/integracoes/auth/token/route.ts src/app/api/integracoes/prevbot/usuario/route.ts src/app/login src/components/login-form.tsx
+git commit -m "feat: login por slug e integrações PrevBot por conta"
 ```
 
 ---

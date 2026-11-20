@@ -880,6 +880,26 @@ git add src/app/api/contas-admin
 git commit -m "feat: provisionamento completo de conta nova via painel admin"
 ```
 
+- [ ] **Step 7 (added during Task 11's own self-review — a third confirmed, deploy-blocking gap in the same bootstrap-path family as Tasks 2/5/6's discoveries): fix `registerAction`, `requestPasswordResetAction`, `resetPasswordAction`.**
+
+`src/lib/auth-actions.ts` exports 5 server actions. Task 5/6 already fixed `loginAction`. The other 3 (`registerAction` — public self-registration, pending-admin-approval; `requestPasswordResetAction` — "forgot password" by email; `resetPasswordAction` — the link clicked from the reset e-mail) are ALL anonymous, no-session entry points that call `sql` directly with nothing for the ambient resolver to resolve from (no cookie exists yet — that's the whole point of these flows). All 3 will throw "nenhuma conta resolvida" the moment this ships, breaking public registration AND password recovery for literally every user, including Orlando — confirmed by reading `auth-actions.ts:189-279` (`registerAction`), `:283-328` (`requestPasswordResetAction`), `:332-372` (`resetPasswordAction`) directly, not inferred.
+
+Fix, mirroring `loginAction`'s own already-approved pattern exactly:
+
+- `registerAction`: read an optional `slug` from `formData` (wired from the page, same convention as login), resolve conta via `buscarContaPorSlug(slug) ?? buscarContaControladora()`, wrap the existing `INSERT INTO usuarios` body in `comConta(conta.id, async () => { ...existing body... })`.
+- `requestPasswordResetAction`: same slug resolution; wrap the `usuarios` SELECT + `password_reset_tokens` DELETE/INSERT in `comConta`. The generated reset URL must additionally carry the resolved conta's slug so the link itself is self-sufficient for the next step: `${baseUrl}/reset-senha/${conta.slug}?token=${token}` (every conta has a real slug — including the controlling conta's own, registered in Task 5 — so there's no "no slug" case to handle here, unlike login's bare `/login`).
+- `resetPasswordAction`: read an optional `slug` from `formData` (wired from the page's URL param, same mechanism), resolve conta the same way, wrap the token lookup + `usuarios`/`password_reset_tokens` UPDATEs in `comConta`.
+- `src/app/registro/page.tsx` → move to `src/app/registro/[[...slug]]/page.tsx` (optional catch-all, same pattern Task 6 used for `/login`); `src/components/register-form.tsx` passes the slug through to `registerAction`, same hidden-field convention as `login-form.tsx`.
+- `src/app/reset-senha/page.tsx` → move to `src/app/reset-senha/[[...slug]]/page.tsx`; `src/components/reset-senha-form.tsx` passes the slug through to `resetPasswordAction` the same way.
+- `logoutAction` (the 5th exported action) needs NO change — it only reads the existing session cookie (which is still present at that point) and calls `destroySession()`; it was already verified safe.
+
+- [ ] **Step 8: Run `tsc --noEmit` (clean), manually verify `/registro` and `/reset-senha` (both bare and with a slug) render without throwing for a cookie-less visitor**, then commit:
+
+```bash
+git add src/lib/auth-actions.ts src/app/registro src/app/reset-senha src/components/register-form.tsx src/components/reset-senha-form.tsx
+git commit -m "fix: cadastro publico e recuperacao de senha resolvem conta por slug"
+```
+
 ---
 
 ### Task 12: "Entrar como" endpoint and minimal admin UI page

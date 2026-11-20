@@ -1,0 +1,825 @@
+# Multi-conta (banco por escritório) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Give the LiderAdv a way to serve more than one law firm, each firm's data living in its own Postgres database, with zero regression for Orlando's own existing account.
+
+**Architecture:** A new, tiny, separate "control-plane" database holds one row per firm (`contas`: slug, encrypted connection string, flags). The app's existing `sql` import (used in 162 files) becomes a function that resolves which firm's database to use on every call — from the signed session cookie or the integration bearer token, both read via Next.js's own request-scoped `cookies()`/`headers()` (reliable across the whole request/render tree) — instead of from a module-level constant. A second, narrow mechanism (`comConta`, built on Node's `AsyncLocalStorage`, scoped to a single function call we control end-to-end) handles the cases that have no cookie/token to read: login itself, integration-token issuance, cron jobs, webhooks, and provisioning. Orlando's current production database becomes the first row in `contas` (flagged as the controlling account) — unmoved, unmigrated.
+
+**Tech Stack:** Next.js (App Router, Server Actions), `@neondatabase/serverless`, Node `crypto` (AES-256-GCM, HMAC), Neon branching REST API, Vitest (new — this repo has no test runner today).
+
+**Spec:** `docs/superpowers/specs/2026-11-20-lideradv-multitenant-design.md`
+
+## Global Constraints
+
+- Approach is C (physical database-per-firm via Neon branches) — never add a `conta_id` column/filter approach (A/B) anywhere.
+- The control-plane database (`contas` table) lives in its own separate database — never inside Orlando's database or any rented firm's database.
+- Login resolves the firm by a slug in the URL (`/login/<slug>`); no slug (`/login`) always resolves to the controlling account (`e_conta_controladora = true`) — Orlando's existing bookmark/habit must keep working unchanged.
+- None of the 162 existing files that `import sql from "@/lib/db"` (or relative equivalents) get edited individually for this project.
+- Scheduled cron routes (`lembretes`, `prazos`, `legislacao-sync`, `publicacoes`, `prevbot-retries`, `alertas-colaborador`, `orquestrador`, `limpeza`, `atualizacoes-legais`) run their existing logic once per active conta (same "loop over all contas" pattern as `/api/db/migrate`).
+- Webhook receivers (`TramitaSign` contratos/publicações, inbound email) stay pinned to the controlling account only — explicitly out of scope, not silently broken.
+- "Entrar como" always authenticates as a synthetic per-conta support user (`usuarios.e_suporte = true`), never as a real staff member's login.
+- A new conta's Neon branch is always created from a clean template branch — never from Orlando's live production branch (no real client data ever reaches a new conta).
+- `database_url_enc` is AES-256-GCM-encrypted with a key from `CONTAS_ENCRYPTION_KEY` (new env var) — never logged, never returned by any API response.
+- No self-service signup, no automated billing, no change to `permissoes.ts` category/permission defaults — out of scope.
+
+## Review Focus
+
+- `sql` is called with no session cookie, no bearer token, and no `comConta` override active (a route that forgot auth, or a stray script) — must throw a clear error immediately, never silently fall back to any default/global connection.
+- A conta with `ativo = false` must be refused both at login-by-slug time and on every subsequent `sql` resolution during that session — not just checked once at login (this exact class of gap was already found and fixed once in the PrevBot sibling project).
+- Two requests for two different contas in flight at the same time, in the same server process (serverless instance reuse) — each must resolve strictly to its own conta's client, never the other's, even under concurrency.
+- Login with a slug that doesn't exist, and login with the bare `/login` path when a slug-only (non-controlling) conta is what the person meant — must each fail clearly; the bare path must never silently fall back to the wrong conta, only ever to the controlling one.
+- A conta whose Neon branch was created but whose migration run failed partway through must never end up `ativo = true` and visible to login — a half-migrated conta must not be reachable by a real new client.
+
+---
+
+## Phase 1 — Control-plane foundation
+
+### Task 1: Connection-string encryption
+
+**Files:**
+
+- Create: `src/lib/contas-crypto.ts`
+- Test: `src/lib/contas-crypto.test.ts`
+- Modify: `package.json` (add `vitest` as a dev dependency; add `"test": "vitest run"` script)
+- Create: `vitest.config.ts` (Node environment, no plugins needed for this task)
+
+**Interfaces:**
+
+- Produces: `cifrar(textoPlano: string): string`, `decifrar(textoCifrado: string): string` — both read the key from `process.env.CONTAS_ENCRYPTION_KEY` (32 raw bytes, base64-encoded in the env var) on each call, throw if the env var is missing or the wrong length.
+- Produces: `hashApiKey(chave: string): string` — `crypto.createHash('sha256').update(chave).digest('hex')`. Used both when a new conta's PrevBot integration key is generated (Task 11, stores the hash) and when a key arrives on `/api/integracoes/auth/token` (Task 6, hashes the incoming key the same way before looking it up) — same function in both places so the two can never drift apart.
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+import { describe, it, expect, beforeEach } from "vitest";
+import { cifrar, decifrar, hashApiKey } from "./contas-crypto";
+
+describe("contas-crypto", () => {
+  beforeEach(() => {
+    process.env.CONTAS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+  });
+
+  it("decifra exatamente o texto original", () => {
+    const original = "postgresql://user:pass@host/db?sslmode=require";
+    expect(decifrar(cifrar(original))).toBe(original);
+  });
+
+  it("duas cifragens do mesmo texto produzem saídas diferentes (IV aleatório)", () => {
+    const original = "postgresql://a";
+    expect(cifrar(original)).not.toBe(cifrar(original));
+  });
+
+  it("lança erro claro se CONTAS_ENCRYPTION_KEY não estiver definida", () => {
+    delete process.env.CONTAS_ENCRYPTION_KEY;
+    expect(() => cifrar("x")).toThrow();
+  });
+
+  it("hashApiKey é determinístico e diferencia chaves diferentes", () => {
+    expect(hashApiKey("chave-a")).toBe(hashApiKey("chave-a"));
+    expect(hashApiKey("chave-a")).not.toBe(hashApiKey("chave-b"));
+  });
+});
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `npx vitest run src/lib/contas-crypto.test.ts`
+Expected: FAIL — `contas-crypto` module not found.
+
+- [ ] **Step 3: Implement `cifrar`/`decifrar`/`hashApiKey` in `src/lib/contas-crypto.ts`**
+
+AES-256-GCM via Node's `crypto` module (same module this codebase already uses for `session.ts`'s HMAC signing — no new dependency). Encode as `iv:authTag:ciphertext`, each part base64, joined with `:`. Random IV per call (`crypto.randomBytes(12)`). `hashApiKey` is a plain `crypto.createHash('sha256')` digest, no key/salt (it's hashing a high-entropy generated key, not a human password).
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `npx vitest run src/lib/contas-crypto.test.ts`
+Expected: PASS (4 tests)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add package.json vitest.config.ts src/lib/contas-crypto.ts src/lib/contas-crypto.test.ts
+git commit -m "feat: cifra/decifra de connection string pra multi-conta"
+```
+
+---
+
+### Task 2: Session cookie payload gains `contaId`, extracted to its own module
+
+**Files:**
+
+- Create: `src/lib/session-cookie.ts`
+- Test: `src/lib/session-cookie.test.ts`
+- Modify: `src/lib/session.ts` (use the new module instead of its own inline HMAC sign/verify; `createSession`/`getSession` pass/read `contaId`)
+
+**Interfaces:**
+
+- Produces: `interface SessionCookiePayload { id: string; login: string; contaId: string; exp: number }`, `signSessionCookie(payload: Omit<SessionCookiePayload, 'exp'>, maxAgeSec: number): string`, `verifySessionCookie(token: string): SessionCookiePayload | null` (checks HMAC signature with `timingSafeEqual` and `exp`, exactly the logic `session.ts` already has today — just relocated and typed to include `contaId`).
+- Consumes (in `session.ts`): the above three exports, in place of the current inline `sign()`/manual base64url encode-decode.
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+import { describe, it, expect, beforeEach } from "vitest";
+import { signSessionCookie, verifySessionCookie } from "./session-cookie";
+
+describe("session-cookie", () => {
+  beforeEach(() => {
+    process.env.SESSION_SECRET = "test-secret";
+  });
+
+  it("verifica um token recém-assinado e devolve o payload com contaId", () => {
+    const token = signSessionCookie(
+      { id: "u1", login: "orlando", contaId: "c1" },
+      3600
+    );
+    expect(verifySessionCookie(token)).toMatchObject({
+      id: "u1",
+      login: "orlando",
+      contaId: "c1",
+    });
+  });
+
+  it("rejeita token expirado", () => {
+    const token = signSessionCookie(
+      { id: "u1", login: "orlando", contaId: "c1" },
+      -1
+    );
+    expect(verifySessionCookie(token)).toBeNull();
+  });
+
+  it("rejeita token com assinatura adulterada", () => {
+    const token = signSessionCookie(
+      { id: "u1", login: "orlando", contaId: "c1" },
+      3600
+    );
+    const adulterado = token.slice(0, -2) + "zz";
+    expect(verifySessionCookie(adulterado)).toBeNull();
+  });
+});
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `npx vitest run src/lib/session-cookie.test.ts`
+Expected: FAIL — module not found.
+
+- [ ] **Step 3: Implement `session-cookie.ts`**
+
+Move the existing `sign()`/payload-encoding logic out of `src/lib/session.ts` verbatim (same HMAC-SHA256 + `timingSafeEqual` scheme already in production), add `contaId` to the payload type.
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `npx vitest run src/lib/session-cookie.test.ts`
+Expected: PASS (3 tests)
+
+- [ ] **Step 5: Update `src/lib/session.ts` to use the new module**
+
+`createSession(user: SessionUser & { contaId: string })` calls `signSessionCookie`. `getSession()`'s signature-verification block is replaced by a call to `verifySessionCookie`; everything after (the DB lookup, `resolvePermissoes`, etc.) is unchanged. `SessionUser` gains `contaId: string`.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/lib/session-cookie.ts src/lib/session-cookie.test.ts src/lib/session.ts
+git commit -m "feat: cookie de sessão passa a carregar contaId"
+```
+
+---
+
+### Task 3: Control-plane database and `contas-db.ts`
+
+**Files:**
+
+- Create: `migrations-controle/001_contas.sql` (DDL only — this database is never touched by the app's own `/api/db/migrate`, so it gets its own one-time, manually-applied script, documented here rather than auto-run)
+- Create: `src/lib/contas-db.ts`
+- Test: manual (documented below) — this needs a real Postgres; no test-database harness exists in this repo today, and building one is out of scope.
+
+**Interfaces:**
+
+- Produces:
+
+  ```ts
+  interface Conta {
+    id: string;
+    slug: string;
+    nome: string;
+    databaseUrlEnc: string;
+    ativo: boolean;
+    eContaControladora: boolean;
+    prevbotApiKeyHash: string | null;
+    createdAt: string;
+  }
+  function buscarContaPorId(id: string): Promise<Conta | null>;
+  function buscarContaPorSlug(slug: string): Promise<Conta | null>;
+  function buscarContaControladora(): Promise<Conta | null>;
+  function buscarContaPorApiKeyHash(hash: string): Promise<Conta | null>;
+  function listarContasAtivas(): Promise<Conta[]>;
+  function criarConta(dados: {
+    slug: string;
+    nome: string;
+    databaseUrl: string;
+    prevbotApiKeyHash?: string;
+  }): Promise<Conta>;
+  function atualizarConta(
+    id: string,
+    campos: Partial<Pick<Conta, "nome" | "ativo" | "prevbotApiKeyHash">>
+  ): Promise<Conta>;
+  ```
+
+  `criarConta` calls `cifrar()` (Task 1) on `databaseUrl` before the `INSERT`; every reader exposes `databaseUrlEnc` still encrypted — decryption happens only in `db.ts` (Task 4), never here.
+
+- [ ] **Step 1: Write `migrations-controle/001_contas.sql`**
+
+```sql
+CREATE TABLE contas (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug TEXT UNIQUE NOT NULL,
+  nome TEXT NOT NULL,
+  database_url_enc TEXT NOT NULL,
+  ativo BOOLEAN NOT NULL DEFAULT true,
+  e_conta_controladora BOOLEAN NOT NULL DEFAULT false,
+  prevbot_api_key_hash TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX contas_controladora_unica ON contas (e_conta_controladora) WHERE e_conta_controladora;
+```
+
+(The partial unique index guarantees at most one controlling account can ever exist — guards Global Constraint 3 at the schema level, not just in app code.)
+
+- [ ] **Step 2: Provision the control-plane database by hand**
+
+Create a new, separate Neon project (or a minimal Postgres instance) for this. Run `migrations-controle/001_contas.sql` against it via the Neon SQL editor or `psql`. Add `CONTROLE_DATABASE_URL` to `.env.local` and to Vercel env vars (production + preview). Document the exact Neon project name/id in this plan file's own notes once created (fill in below once done):
+
+> Control-plane Neon project: `___________` (fill in when provisioned)
+
+- [ ] **Step 3: Implement `src/lib/contas-db.ts`**
+
+Own module-level `neon(process.env.CONTROLE_DATABASE_URL!)` client (this is the one place in the whole system that is intentionally a single global connection — it only ever touches the `contas` table, never firm data). Straightforward `SELECT`/`INSERT`/`UPDATE` per function above; `buscarContaPorApiKeyHash` does `WHERE prevbot_api_key_hash = $1 AND ativo`.
+
+- [ ] **Step 4: Manually verify against the real control-plane database**
+
+Insert a throwaway row directly via SQL, call `buscarContaPorSlug` with a one-off script (`npx tsx` — same pattern already used elsewhere in this project for ad-hoc DB checks), confirm the row comes back with `databaseUrlEnc` still encrypted (compare against the raw column value — they must match, proving no accidental decryption happened here). Delete the throwaway row.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add migrations-controle/001_contas.sql src/lib/contas-db.ts docs/superpowers/plans/2026-11-20-multi-conta-lideradv.md
+git commit -m "feat: banco de controle e CRUD de contas"
+```
+
+---
+
+### Task 4: `db.ts` becomes a per-conta resolver; `comConta()` for the no-cookie cases
+
+**Files:**
+
+- Modify: `src/lib/db.ts` (full rewrite)
+- Test: `src/lib/db.test.ts`
+
+**Interfaces:**
+
+- Consumes: `buscarContaPorId` (Task 3), `decifrar` (Task 1), `verifySessionCookie` (Task 2).
+- Produces:
+  ```ts
+  function comConta<T>(contaId: string, fn: () => Promise<T>): Promise<T>; // throws if the conta doesn't exist or `!ativo` — checked BEFORE entering the override, never trusts the caller to have checked already
+  function contaIdAtual(): Promise<string>; // throws under the same conditions `sql` does
+  export default sql; // callable as a tagged template, plus sql.query(text, params)
+  ```
+- Resolution order on every `sql` call, and on `contaIdAtual()`: (1) an active `comConta` override (via `AsyncLocalStorage`) if present; (2) else the session cookie (via `cookies()` from `next/headers` + `verifySessionCookie`), looking up that `contaId` via `buscarContaPorId` and refusing if `!conta.ativo`; (3) else the integration bearer token (via `headers()` + the integration JWT verify from Task 6), same `ativo` check; (4) else throw `Error("[db] Nenhuma conta resolvida para esta requisição.")`. `comConta` itself calls `buscarContaPorId` and refuses `!ativo` before calling `AsyncLocalStorage.run` — so every caller (Task 5 login, Task 6 token issuance, Task 7 cron loop, Task 8 webhooks) gets the `ativo` guard for free, even where the caller also happens to check it earlier for its own error-messaging purposes.
+- A per-process `Map<contaId, NeonQueryFunction>` caches the constructed Neon client per conta (decryption + `neon()` construction happens once per conta per server instance, not per call).
+
+- [ ] **Step 1: Write the failing tests**
+
+Mock `next/headers`'s `cookies`/`headers`, and mock `./contas-db`'s `buscarContaPorId`, to test resolution order without a real database or real Next.js request:
+
+```ts
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+vi.mock("next/headers", () => ({ cookies: vi.fn(), headers: vi.fn() }));
+vi.mock("./contas-db");
+vi.mock("./session-cookie");
+
+import { cookies, headers } from "next/headers";
+import { buscarContaPorId } from "./contas-db";
+import { verifySessionCookie } from "./session-cookie";
+
+describe("db — resolução de conta", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it("usa o override de comConta quando presente, ignorando cookie", async () => {
+    const { comConta, contaIdAtual } = await import("./db");
+    vi.mocked(buscarContaPorId).mockResolvedValue({
+      id: "conta-override",
+      ativo: true,
+    } as any);
+    await comConta("conta-override", async () => {
+      expect(await contaIdAtual()).toBe("conta-override");
+    });
+  });
+
+  it("resolve pelo cookie de sessão quando não há override", async () => {
+    const { contaIdAtual } = await import("./db");
+    vi.mocked(cookies).mockResolvedValue({
+      get: () => ({ value: "token-valido" }),
+    } as any);
+    vi.mocked(headers).mockResolvedValue({ get: () => null } as any);
+    vi.mocked(verifySessionCookie).mockReturnValue({
+      id: "u1",
+      login: "x",
+      contaId: "conta-cookie",
+      exp: 9e9,
+    });
+    vi.mocked(buscarContaPorId).mockResolvedValue({
+      id: "conta-cookie",
+      ativo: true,
+    } as any);
+    expect(await contaIdAtual()).toBe("conta-cookie");
+  });
+
+  it("lança erro claro sem override, sem cookie válido e sem bearer token", async () => {
+    const { contaIdAtual } = await import("./db");
+    vi.mocked(cookies).mockResolvedValue({ get: () => undefined } as any);
+    vi.mocked(headers).mockResolvedValue({ get: () => null } as any);
+    await expect(contaIdAtual()).rejects.toThrow();
+  });
+
+  it("recusa conta com ativo=false mesmo com cookie válido", async () => {
+    const { contaIdAtual } = await import("./db");
+    vi.mocked(cookies).mockResolvedValue({
+      get: () => ({ value: "token-valido" }),
+    } as any);
+    vi.mocked(headers).mockResolvedValue({ get: () => null } as any);
+    vi.mocked(verifySessionCookie).mockReturnValue({
+      id: "u1",
+      login: "x",
+      contaId: "conta-inativa",
+      exp: 9e9,
+    });
+    vi.mocked(buscarContaPorId).mockResolvedValue({
+      id: "conta-inativa",
+      ativo: false,
+    } as any);
+    await expect(contaIdAtual()).rejects.toThrow();
+  });
+
+  it("comConta recusa conta inativa mesmo quando o chamador não checou antes", async () => {
+    const { comConta } = await import("./db");
+    vi.mocked(buscarContaPorId).mockResolvedValue({
+      id: "conta-x",
+      ativo: false,
+    } as any);
+    await expect(
+      comConta("conta-x", async () => "nunca deveria rodar")
+    ).rejects.toThrow();
+  });
+
+  it("duas chamadas comConta concorrentes nunca se misturam", async () => {
+    const { comConta, contaIdAtual } = await import("./db");
+    vi.mocked(buscarContaPorId).mockImplementation(
+      async (id: string) => ({ id, ativo: true }) as any
+    );
+    const [a, b] = await Promise.all([
+      comConta("conta-A", async () => {
+        await new Promise((r) => setTimeout(r, 10));
+        return contaIdAtual();
+      }),
+      comConta("conta-B", async () => contaIdAtual()),
+    ]);
+    expect(a).toBe("conta-A");
+    expect(b).toBe("conta-B");
+  });
+});
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `npx vitest run src/lib/db.test.ts`
+Expected: FAIL (current `db.ts` exports a plain `sql` constant, no `comConta`/`contaIdAtual`).
+
+- [ ] **Step 3: Implement the new `src/lib/db.ts`**
+
+`AsyncLocalStorage<{ contaId: string }>` for the override. The Neon-client cache (`Map<string, NeonQueryFunction>`) is built lazily inside the module, keyed by `contaId`, constructed via `neon(decifrar(conta.databaseUrlEnc))` the first time a given conta is resolved. `sql` is a plain function (not `async function`, so it stays synchronously callable as a tagged template) that returns `resolverContaAtual().then(({ cliente }) => cliente(...args))`; attach `sql.query = (...args) => resolverContaAtual().then(({ cliente }) => (cliente as any).query(...args))` (the one non-tagged-template usage found in `biblioteca-juridica-db.ts`).
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `npx vitest run src/lib/db.test.ts`
+Expected: PASS (6 tests)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/lib/db.ts src/lib/db.test.ts
+git commit -m "feat: sql resolve a conta certa por request (comConta + cookie/token)"
+```
+
+---
+
+## Phase 2 — Cutover of Orlando's own account (must stay invisible to him)
+
+### Task 5: Register Orlando's existing database as the controlling conta; wire `getSession`/`createSession`
+
+**Files:**
+
+- Modify: `src/lib/session.ts` (`createSession` callers now need a `contaId`; `getSession` already updated in Task 2 to read it from the cookie — this task wires the _first_ assignment of `contaId`, at login)
+- Modify: `src/lib/auth-actions.ts` (`loginAction`: resolve conta before querying `usuarios`)
+- Manual: insert Orlando's production `DATABASE_URL` (encrypted) as the controlling conta's row
+
+**Interfaces:**
+
+- Consumes: `buscarContaControladora()`, `buscarContaPorSlug()` (Task 3), `comConta()` (Task 4), `criarConta()` (Task 3, used once manually via a throwaway script, not from a route, since there's no admin UI yet — Task 5 only needs the row to exist, not a way to create more rows yet).
+
+- [ ] **Step 1: Manually create the controlling conta row**
+
+One-off `npx tsx` script: `criarConta({ slug: 'orlando', nome: 'Orlando Martins Advocacia', databaseUrl: process.env.DATABASE_URL! })`, then a direct `UPDATE contas SET e_conta_controladora = true WHERE slug = 'orlando'` (not exposed as an app function — this flag is set at most once, by hand, for this one row). Verify `buscarContaControladora()` returns it.
+
+- [ ] **Step 2: Wrap `loginAction` to resolve the conta first**
+
+Before the existing `usuarios` query: read an optional `slug` parameter (passed in from the page — wired in Task 7); resolve conta via `buscarContaPorSlug(slug)` if given, else `buscarContaControladora()`. If no conta found, or `!conta.ativo`, return the existing generic "Login ou senha incorretos" error (never reveal whether a slug exists — same information-disclosure posture the login form already has for wrong passwords). Wrap the rest of the existing function body (unchanged) in `comConta(conta.id, async () => { ...existing body... })`. On success, `createSession` now receives `contaId: conta.id`.
+
+- [ ] **Step 3: Manually verify end-to-end on Orlando's own account**
+
+Run the app pointed at production data (or a safe staging copy) locally, log in via `/login` (no slug yet — Task 7 adds the route param, but the server action change alone must not break the existing page), confirm login still works, confirm a page that reads `sql`-backed data (e.g. client list) still shows his real data. This is the regression gate for the whole project: if this breaks, nothing downstream should proceed.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add src/lib/auth-actions.ts
+git commit -m "feat: login resolve a conta controladora antes de autenticar"
+```
+
+---
+
+## Phase 3 — Bootstrap paths (login by slug, PrevBot integration token)
+
+### Task 6: Login page accepts a slug; PrevBot integration token carries `contaId`
+
+**Files:**
+
+- Modify: `src/app/login/page.tsx` → move to `src/app/login/[[...slug]]/page.tsx` (optional catch-all route; `/login` and `/login/<slug>` both render it)
+- Modify: `src/components/login-form.tsx` (pass the slug through to `loginAction`, e.g. as a hidden field or bound argument — exact wiring left to the implementer, the server action's new parameter is the only fixed interface)
+- Modify: `src/lib/integracoes-jwt.ts` (`IntegracoesTokenPayload` gains `contaId: string`; `jwtSign`/`jwtVerify` unchanged otherwise)
+- Modify: `src/app/api/integracoes/auth/token/route.ts` (resolve conta by hashed `api_key` instead of comparing against the single `PREVBOT_API_KEY` env var)
+- Test: `src/lib/integracoes-jwt.test.ts` (payload round-trip including `contaId` — likely already covered if this file had no tests before; write a minimal one)
+
+**Interfaces:**
+
+- Consumes: `buscarContaPorApiKeyHash` (Task 3), `comConta` (Task 4), `hashApiKey` (Task 1).
+- Produces: `/api/integracoes/auth/token`'s success response is unchanged in shape; internally, the issued JWT now embeds `contaId`.
+
+- [ ] **Step 1: Write the failing test for the JWT payload**
+
+```ts
+import { describe, it, expect, beforeEach } from "vitest";
+import { jwtSign, jwtVerify } from "./integracoes-jwt";
+
+describe("integracoes-jwt com contaId", () => {
+  beforeEach(() => {
+    process.env.SESSION_SECRET = "test-secret";
+  });
+
+  it("round-trips contaId", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = jwtSign({
+      sub: "colab-1",
+      nome: "X",
+      contaId: "conta-1",
+      iss: "lideradv",
+      iat: now,
+      exp: now + 60,
+    });
+    expect(jwtVerify(token)).toMatchObject({ contaId: "conta-1" });
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run src/lib/integracoes-jwt.test.ts`
+Expected: FAIL (type doesn't have `contaId` yet).
+
+- [ ] **Step 3: Add `contaId` to `IntegracoesTokenPayload` and the route's hash lookup**
+
+`integracoes-jwt.ts`: add the field to the interface only (sign/verify logic already round-trips whatever's in the object — no behavior change). `route.ts`: replace the `timingSafeEqual(api_key, PREVBOT_API_KEY)` check with `buscarContaPorApiKeyHash(hashApiKey(api_key))`; if found (the lookup itself implies `ativo`, per Task 3's query), wrap the existing `colaboradores` lookup in `comConta(conta.id, async () => { ...existing body... })`, and include `contaId: conta.id` in the `jwtSign(...)` call.
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run src/lib/integracoes-jwt.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: Add the `[[...slug]]` route and pass the slug into `loginAction`**
+
+Move `page.tsx` into the catch-all folder; read `params.slug?.[0]` and pass to `LoginForm`/`loginAction`.
+
+- [ ] **Step 6: Manually verify**
+
+Log in via `/login` (controlling conta, unchanged). Attempt `/login/nonexistent-slug` with any credentials — must fail with the generic error, never a stack trace or a distinguishing message.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/lib/integracoes-jwt.ts src/lib/integracoes-jwt.test.ts src/app/api/integracoes/auth/token/route.ts src/app/login src/components/login-form.tsx
+git commit -m "feat: login por slug e token de integração por conta"
+```
+
+---
+
+## Phase 4 — Cron jobs and webhooks keep working, per the spec's split
+
+### Task 7: Shared "run for every active conta" helper, used by `/api/db/migrate` and the 9 cron routes
+
+**Files:**
+
+- Create: `src/lib/contas-loop.ts`
+- Modify: `src/app/api/db/migrate/route.ts`
+- Modify: the 9 cron routes listed in Global Constraints
+- Test: `src/lib/contas-loop.test.ts`
+
+**Interfaces:**
+
+- Produces: `async function paraCadaContaAtiva<T>(fn: (conta: Conta) => Promise<T>): Promise<{ conta: Conta; resultado?: T; erro?: string }[]>` — fetches `listarContasAtivas()`, runs `comConta(conta.id, () => fn(conta))` for each **sequentially** (not `Promise.all` — keeps load on each conta's database predictable and keeps error attribution unambiguous), catches per-conta errors so one broken conta never stops the others, and returns a per-conta result/error list for logging.
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+import { describe, it, expect, vi } from "vitest";
+vi.mock("./contas-db");
+vi.mock("./db", () => ({ comConta: (id: string, fn: () => any) => fn() }));
+import { listarContasAtivas } from "./contas-db";
+import { paraCadaContaAtiva } from "./contas-loop";
+
+describe("paraCadaContaAtiva", () => {
+  it("roda a função pra cada conta ativa e isola falhas", async () => {
+    vi.mocked(listarContasAtivas).mockResolvedValue([
+      { id: "c1" } as any,
+      { id: "c2" } as any,
+    ]);
+    const resultados = await paraCadaContaAtiva(async (conta) => {
+      if (conta.id === "c1") throw new Error("falhou c1");
+      return "ok-c2";
+    });
+    expect(resultados[0].erro).toContain("falhou c1");
+    expect(resultados[1].resultado).toBe("ok-c2");
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run src/lib/contas-loop.test.ts`
+Expected: FAIL — module not found.
+
+- [ ] **Step 3: Implement `contas-loop.ts`**
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run src/lib/contas-loop.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: Wire `/api/db/migrate` and the 9 cron routes through `paraCadaContaAtiva`**
+
+Each route's existing body (the list of `ALTER TABLE...`/business logic) moves, unchanged, inside the callback passed to `paraCadaContaAtiva`. `/api/db/migrate` additionally restricts to `session.contaId === (await buscarContaControladora()).id` (not just "any Administrador(a)" — a locação firm's own admin must never trigger a global migration run).
+
+- [ ] **Step 6: Manually verify**
+
+Trigger `/api/db/migrate` (as Orlando) against a setup with at least 2 contas (the controlling one + the throwaway test conta from Task 3/5) and confirm the response lists a per-conta result for both.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/lib/contas-loop.ts src/lib/contas-loop.test.ts src/app/api/db/migrate/route.ts src/app/api/cron
+git commit -m "feat: migrations e crons rodam pra toda conta ativa"
+```
+
+---
+
+### Task 8: Pin the 3 external webhook receivers to the controlling conta
+
+**Files:**
+
+- Modify: `src/app/api/webhooks/tramitasign/contratos/route.ts`
+- Modify: `src/app/api/webhooks/tramitasign/publicacoes/route.ts`
+- Modify: `src/app/api/webhooks/inbound-email/route.ts`
+
+**Interfaces:**
+
+- Consumes: `comConta` (Task 4), `buscarContaControladora` (Task 3).
+
+- [ ] **Step 1: Wrap each route's existing body**
+
+`const controladora = await buscarContaControladora(); if (!controladora) return 500; return comConta(controladora.id, async () => { ...existing body, unchanged... })`. This is the full change — these routes are explicitly out of scope for per-tenant behavior (Global Constraint), this task only keeps them from breaking once `sql` starts throwing without a resolved context.
+
+- [ ] **Step 2: Manually verify**
+
+Trigger each webhook against a test payload (or replay a recent real one in a safe way) and confirm it still writes to Orlando's own database as before.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add src/app/api/webhooks
+git commit -m "fix: webhooks externos continuam fixos na conta controladora"
+```
+
+---
+
+## Phase 5 — Provisioning a new conta
+
+### Task 9: Neon branch provisioning helper
+
+**Files:**
+
+- Create: `src/lib/neon-provisionamento.ts`
+- Test: `src/lib/neon-provisionamento.test.ts` (mocks `fetch`, since this calls Neon's REST API)
+
+**Interfaces:**
+
+- Produces: `async function criarBranchParaConta(slug: string): Promise<{ branchId: string; databaseUrl: string }>` — calls Neon's branch-create API (`POST /projects/{NEON_PROJECT_ID}/branches`, `parent_id: NEON_BRANCH_MOLDE_ID`, `Authorization: Bearer ${NEON_API_KEY}`), then fetches the new branch's connection URI from Neon's response (or a follow-up `GET .../connection_uri` call per Neon's API). Env vars: `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_BRANCH_MOLDE_ID` (new — document in `.env.local.example` if one exists, else note in this plan that Orlando needs to create these: a Neon API key, and a dedicated empty "molde" branch migrated to current schema with zero client rows).
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+describe("criarBranchParaConta", () => {
+  beforeEach(() => {
+    process.env.NEON_API_KEY = "k";
+    process.env.NEON_PROJECT_ID = "p";
+    process.env.NEON_BRANCH_MOLDE_ID = "molde";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          branch: { id: "br-novo" },
+          connection_uris: [{ connection_uri: "postgresql://nova" }],
+        }),
+      }))
+    );
+  });
+
+  it("cria o branch a partir do molde e devolve a connection string", async () => {
+    const { criarBranchParaConta } = await import("./neon-provisionamento");
+    const resultado = await criarBranchParaConta("silva-advogados");
+    expect(resultado).toEqual({
+      branchId: "br-novo",
+      databaseUrl: "postgresql://nova",
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("/projects/p/branches"),
+      expect.objectContaining({ method: "POST" })
+    );
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run src/lib/neon-provisionamento.test.ts`
+Expected: FAIL — module not found.
+
+- [ ] **Step 3: Implement `neon-provisionamento.ts`**
+
+Check Neon's current API docs for the exact branch-create request/response shape before implementing (the test above encodes a reasonable guess; adjust the implementation — and this test — to match Neon's real API if it differs).
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run src/lib/neon-provisionamento.test.ts`
+Expected: PASS
+
+- [ ] **Step 5: One-time manual setup (Orlando/infra, not code)**
+
+Create a Neon API key. Create (or designate) a "molde" branch: fully migrated schema, zero client/case rows. Record its branch id as `NEON_BRANCH_MOLDE_ID`.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/lib/neon-provisionamento.ts src/lib/neon-provisionamento.test.ts
+git commit -m "feat: cria branch Neon novo a partir do molde pra conta nova"
+```
+
+---
+
+### Task 10: Superadmin auth for the new contas panel
+
+**Files:**
+
+- Create: `src/lib/contas-admin-auth.ts`
+- Test: `src/lib/contas-admin-auth.test.ts`
+
+**Interfaces:**
+
+- Produces: `signContasAdminToken(): string`, `verifyContasAdminToken(token: string): boolean` — same HMAC-token shape as `integracoes-jwt.ts` (short-lived, e.g. 8h), checked against a new `CONTAS_ADMIN_KEY` env var (mirrors how `PrevBot`'s own `admin.ts` already does this — same pattern, separate secret, separate from any firm's `usuarios`/`permissoes`).
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  signContasAdminToken,
+  verifyContasAdminToken,
+} from "./contas-admin-auth";
+
+describe("contas-admin-auth", () => {
+  beforeEach(() => {
+    process.env.SESSION_SECRET = "test-secret";
+  });
+
+  it("aceita um token recém-emitido", () => {
+    expect(verifyContasAdminToken(signContasAdminToken())).toBe(true);
+  });
+
+  it("rejeita string arbitrária", () => {
+    expect(verifyContasAdminToken("qualquer-coisa")).toBe(false);
+  });
+});
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `npx vitest run src/lib/contas-admin-auth.test.ts`
+Expected: FAIL — module not found.
+
+- [ ] **Step 3: Implement `contas-admin-auth.ts`**
+
+Same HMAC-signed, `exp`-bearing token shape as `integracoes-jwt.ts` (Task 6), keyed off a distinct derived secret (`createHmac('sha256', SESSION_SECRET).update('contas-admin').digest()`, mirroring how `integracoes-jwt.ts` already derives its own secret from `SESSION_SECRET` so this token can't be swapped for a session cookie or an integration token) and a fixed 8h expiry baked into `signContasAdminToken()`. No `CONTAS_ADMIN_KEY` check lives here — that's the separate `/api/contas-admin/login` route's job (Task 11), this module only signs/verifies the resulting token.
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `npx vitest run src/lib/contas-admin-auth.test.ts`
+Expected: PASS (2 tests)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/lib/contas-admin-auth.ts src/lib/contas-admin-auth.test.ts
+git commit -m "feat: autenticação separada pro painel de contas (superadmin)"
+```
+
+---
+
+### Task 11: Contas admin API routes — list, create (full provisioning), update, deactivate
+
+**Files:**
+
+- Create: `src/app/api/contas-admin/login/route.ts`
+- Create: `src/app/api/contas-admin/route.ts` (GET list, POST create)
+- Create: `src/app/api/contas-admin/[id]/route.ts` (PATCH update/deactivate)
+
+**Interfaces:**
+
+- Consumes: `verifyContasAdminToken` (Task 10), `criarConta`/`listarContasAtivas`/`atualizarConta` (Task 3), `criarBranchParaConta` (Task 9), `paraCadaContaAtiva`-style single-conta migration run (reuse the migrate route's existing statement list, extracted if needed so it's callable for one conta, not just the loop).
+- Produces: `POST /api/contas-admin` body `{ slug, nome }` → creates the Neon branch, registers the `contas` row (encrypted; also generates a random high-entropy PrevBot integration key with `crypto.randomBytes(32).toString('hex')`, stores only `hashApiKey(essaChave)` via `criarConta`'s `prevbotApiKeyHash`), runs the migration statements once against it, creates the firm's first `usuarios` row (categoria Administrador, temporary password or reset-link flow — reuse whatever `auth-actions.ts` already has for password reset) **and** the synthetic support user (`e_suporte = true`) from the design doc's "entrar como" section. Only marks the conta `ativo = true` after every step above succeeds — a failure partway must leave `ativo = false` (or no row at all) rather than a half-migrated conta reachable by login (Review Focus item 5). The response body includes the plaintext PrevBot integration key exactly once (same UX convention as most API-key issuance flows) — it is never retrievable again afterward, and never stored in plaintext anywhere.
+
+- [ ] **Step 1: Write a failing integration-style test for the success path and the partial-failure path**
+
+Mock `criarBranchParaConta` to succeed and the migration-runner to throw partway; assert the resulting conta (if a row exists at all) has `ativo: false`. Mock the inverse (everything succeeds) and assert `ativo: true` plus both `usuarios` rows created.
+
+- [ ] **Step 2: Run test to verify it fails**
+- [ ] **Step 3: Implement the three routes.** `login/route.ts` checks the posted key against `process.env.CONTAS_ADMIN_KEY` (new env var, `timingSafeEqual`, same pattern PrevBot's own `admin.ts` already uses for its `ADMIN_KEY`) and calls `signContasAdminToken()` on success. The other two routes (`route.ts`, `[id]/route.ts`) each start with `verifyContasAdminToken(req)` (reading the bearer token from the request) and return 401 otherwise.
+- [ ] **Step 4: Run test to verify it passes**
+- [ ] **Step 5: Manually provision one real throwaway conta end-to-end** against the real Neon API (not mocked) — this is the actual proof the whole project works: create it, log in at `/login/<slug>`, confirm it sees zero client data (not Orlando's), create a test client in it, confirm it does NOT appear in Orlando's own `/clientes` list.
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/app/api/contas-admin
+git commit -m "feat: provisionamento completo de conta nova via painel admin"
+```
+
+---
+
+### Task 12: "Entrar como" endpoint and minimal admin UI page
+
+**Files:**
+
+- Create: `src/app/api/contas-admin/[id]/entrar-como/route.ts`
+- Create: `src/app/contas-admin/page.tsx` (list + create form + "entrar como" button; reuses existing UI components where reasonable — exact layout left to the implementer)
+
+**Interfaces:**
+
+- Consumes: `verifyContasAdminToken`, `buscarContaPorId`, `createSession` (now takes `contaId`).
+- Produces: `POST /api/contas-admin/:id/entrar-como` → looks up that conta's `e_suporte` user (created in Task 11), calls `createSession({ id: suporteUser.id, login: suporteUser.login, contaId: conta.id, ...resolvePermissoes(...) })`, same session cookie mechanism as a normal login — no new session type.
+
+- [ ] **Step 1: Write a failing test** asserting the issued session's `contaId` matches the target conta and `id` matches that conta's `e_suporte` user, not any real staff id.
+- [ ] **Step 2: Run test to verify it fails**
+- [ ] **Step 3: Implement the route**
+- [ ] **Step 4: Run test to verify it passes**
+- [ ] **Step 5: Build the admin page** (list contas with health info already queryable — colaborador/cliente counts via `comConta(conta.id, ...)` same as Task 11's health check — create form, deactivate toggle, "entrar como" button).
+- [ ] **Step 6: Manually verify**: from the admin page, "entrar como" the throwaway test conta, confirm the app shows that firm's data, confirm `audit_logs` in that conta's database attributes the session's actions to the support user, not to any real person.
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/app/api/contas-admin/[id]/entrar-como src/app/contas-admin
+git commit -m "feat: entrar como escritório locado, pro suporte"
+```
+
+---
+
+## Phase 6 — Final regression pass
+
+### Task 13: Full regression check before calling this done
+
+- [ ] Log in to Orlando's own account exactly as before (`/login`, no slug) — full smoke pass: clients list, processos, agenda, financeiro, modelos de documento all show his real data, nothing missing, nothing from the test conta leaking in.
+- [ ] Run `/api/db/migrate` and confirm it now reports per-conta, including the test conta.
+- [ ] Trigger one cron route manually (e.g. `lembretes`) and confirm it processed both contas (check logs/response for both conta ids).
+- [ ] Confirm `PREVBOT_API_KEY` global env var is no longer read anywhere (`grep -rn PREVBOT_API_KEY src/` returns nothing, or only a comment noting it's retired) — PrevBot's own side will need the per-conta key from Task 6/11's `prevbotApiKeyHash` flow; coordinate with the `prevbot-f5` session before removing the old env var from Vercel, so the live PrevBot integration doesn't go dark mid-cutover.
+- [ ] Commit any final cleanup, then hand back to the `prevbot-f5` session with the exact new integration-token request shape (Task 6) so PrevBot's `lideradv.ts` can be updated on its side.

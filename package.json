@@ -27,7 +27,8 @@
     "migrate:colaboradores:comissao": "tsx scripts/migrate-add-comissao-colaborador.ts",
     "migrate:remuneracoes:origem-lancamento": "tsx scripts/migrate-add-origem-lancamento-remuneracao.ts",
     "migrate:processos:responsavel-fase": "tsx scripts/migrate-add-responsavel-por-fase.ts",
-    "seed": "tsx scripts/seed.ts"
+    "seed": "tsx scripts/seed.ts",
+    "test": "vitest run"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.100.1",
@@ -92,6 +93,7 @@
     "prettier": "^3.8.3",
     "tailwindcss": "^4",
     "tsx": "^4.22.0",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^4.1.12"
   }
 }

@@ -188,13 +188,27 @@ export async function GET(req: Request) {
     }
   });
 
-  return NextResponse.json({
-    ok: true,
-    contas: resultadosPorConta.map((r) => ({
-      contaId: r.conta.id,
-      slug: r.conta.slug,
-      resultado: r.resultado,
-      erro: r.erro,
-    })),
-  });
+  // Antes desta task, uma falha total (catch geral) virava HTTP 500 — sinal
+  // que o orquestrador usa (lê o status da resposta, não o corpo) pra
+  // decidir ok/erros no heartbeat de cron_execucoes. Mover o catch pra
+  // dentro do callback por-conta fazia o handler externo sempre devolver
+  // 200 mesmo com TODA conta falhando, e o orquestrador gravaria "ok:true"
+  // silenciosamente. `error` só aparece no objeto de resultado do catch
+  // acima — nenhum caminho de sucesso usa essa chave.
+  const algumaContaFalhouTotalmente = resultadosPorConta.some(
+    (r) => !!r.erro || !!(r.resultado as { error?: string } | undefined)?.error
+  );
+
+  return NextResponse.json(
+    {
+      ok: !algumaContaFalhouTotalmente,
+      contas: resultadosPorConta.map((r) => ({
+        contaId: r.conta.id,
+        slug: r.conta.slug,
+        resultado: r.resultado,
+        erro: r.erro,
+      })),
+    },
+    algumaContaFalhouTotalmente ? { status: 500 } : undefined
+  );
 }

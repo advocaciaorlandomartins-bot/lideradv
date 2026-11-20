@@ -15,6 +15,7 @@ import { getSession } from "@/lib/session";
 import { extractText } from "@/lib/anthropic-text";
 import { agentesEstaoAtivos } from "@/lib/config-agentes-db";
 import { registrarUsoIA } from "@/lib/ia-uso-db";
+import { paraCadaContaAtiva } from "@/lib/contas-loop";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -222,36 +223,26 @@ impacto baixo = informativo sem efeito prático imediato`,
   }
 }
 
-// ─── Handler principal ────────────────────────────────────────────────────────
-
-async function handler(req: Request) {
-  // Aceita: CRON_SECRET via header (Vercel, sempre GET) OU sessão de
-  // administrador (disparo manual pelo botão "Buscar agora" — exigido via
-  // POST, não GET, pra não ficar sujeito a CSRF por navegação/link com
-  // cookie sameSite=lax anexado automaticamente).
-  const secret = process.env.CRON_SECRET;
-  const auth = req.headers.get("authorization");
-  const isVercel = secret && auth === `Bearer ${secret}`;
-
-  if (!isVercel) {
-    if (req.method !== "POST") {
-      return NextResponse.json({ error: "Método inválido." }, { status: 405 });
-    }
-    const session = await getSession();
-    if (!session || session.categoria !== "Administrador(a)") {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-  }
-
+// ─── Busca/análise (roda ambiente, na conta já resolvida em contexto) ────────
+//
+// Extraído do handler único original (Task 7) pra poder rodar de dois jeitos
+// diferentes: em loop, uma vez por conta ativa (disparo automático via
+// CRON_SECRET — paraCadaContaAtiva) OU uma única vez, pra conta já resolvida
+// pela sessão/cookie de quem clicou (disparo manual "Buscar agora" — um
+// admin de uma conta locatária só deve analisar/gravar na PRÓPRIA conta,
+// nunca em todas; diferente do /api/db/migrate, aqui não existe sentido de
+// "ação global restrita à controladora", é uma ação normal de admin dentro
+// da própria conta, igual a qualquer outra Server Action do sistema).
+async function executarBuscaEAnalise() {
   // Esta rota resume o DOU/INSS/Previdência com o Claude (ao contrário dos
   // demais crons do orquestrador, que são só coleta/cálculo determinístico)
   // — por isso é a única sub-rota do orquestrador que respeita o kill switch.
   if (!(await agentesEstaoAtivos())) {
-    return NextResponse.json({
+    return {
       ok: true,
       pulado: true,
       motivo: "Kill switch ativo (config_agentes.agentes_ativos = false).",
-    });
+    };
   }
 
   const hoje = new Date(
@@ -422,7 +413,51 @@ async function handler(req: Request) {
     }
   }
 
-  return NextResponse.json({ ok: true, data: dataStr, ...resultados });
+  return { ok: true, data: dataStr, ...resultados };
+}
+
+// ─── Handler principal ────────────────────────────────────────────────────────
+
+async function handler(req: Request) {
+  // Aceita: CRON_SECRET via header (Vercel, sempre GET) OU sessão de
+  // administrador (disparo manual pelo botão "Buscar agora" — exigido via
+  // POST, não GET, pra não ficar sujeito a CSRF por navegação/link com
+  // cookie sameSite=lax anexado automaticamente).
+  const secret = process.env.CRON_SECRET;
+  const auth = req.headers.get("authorization");
+  const isVercel = secret && auth === `Bearer ${secret}`;
+
+  if (isVercel) {
+    // Disparo automático: roda pra TODA conta ativa, uma vez por conta
+    // (paraCadaContaAtiva — Task 7), igual aos demais crons.
+    const resultadosPorConta = await paraCadaContaAtiva(() =>
+      executarBuscaEAnalise()
+    );
+    return NextResponse.json({
+      ok: true,
+      contas: resultadosPorConta.map((r) => ({
+        contaId: r.conta.id,
+        slug: r.conta.slug,
+        resultado: r.resultado,
+        erro: r.erro,
+      })),
+    });
+  }
+
+  if (req.method !== "POST") {
+    return NextResponse.json({ error: "Método inválido." }, { status: 405 });
+  }
+  const session = await getSession();
+  if (!session || session.categoria !== "Administrador(a)") {
+    return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+  }
+
+  // Disparo manual: roda uma única vez, na conta já resolvida pelo cookie
+  // de sessão de quem clicou — nunca em todas as contas (um admin de uma
+  // conta locatária não deve conseguir analisar/gravar na base de outro
+  // escritório).
+  const resultado = await executarBuscaEAnalise();
+  return NextResponse.json(resultado);
 }
 
 export async function GET(req: Request) {

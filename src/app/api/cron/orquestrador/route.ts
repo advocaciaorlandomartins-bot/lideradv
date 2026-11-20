@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import sql from "@/lib/db";
+import sql, { comConta } from "@/lib/db";
+import { buscarContaControladora } from "@/lib/contas-db";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -92,6 +93,25 @@ export async function GET(req: Request) {
 
   const resultados: Record<string, unknown> = {};
 
+  // Cada sub-rota chamada abaixo (publicacoes, prevbot-retries, prazos,
+  // limpeza, atualizacoes-legais, legislacao-sync, alertas-colaborador) já
+  // faz seu PRÓPRIO loop por todas as contas ativas via paraCadaContaAtiva
+  // (Task 7) — chamar essas rotas aqui já cobre todas as contas numa única
+  // chamada HTTP por rota. Por isso este orquestrador NÃO usa
+  // paraCadaContaAtiva pra envolver o loop de fetch abaixo: envolvê-lo
+  // multiplicaria cada chamada HTTP por conta ativa, fazendo cada sub-rota
+  // rodar seu loop interno várias vezes (1x por iteração do orquestrador x
+  // N contas dentro de cada sub-rota) — reenviando WhatsApp/e-mail
+  // duplicado pra cada conta, uma vez por conta ativa. O fetch de cada
+  // path roda exatamente uma vez, como antes.
+  //
+  // O heartbeat (INSERT INTO cron_execucoes) é a única query direta deste
+  // arquivo contra o banco — é um registro de observabilidade do
+  // ORQUESTRADOR em si (disparo/plataforma), não um dado de um escritório
+  // específico, então vai pro banco da conta CONTROLADORA via comConta,
+  // não num loop por todas as contas.
+  const contaControladora = await buscarContaControladora();
+
   // Executa cada cron em sequência para não sobrecarregar o banco
   for (const path of CRONS) {
     let ok = false;
@@ -115,13 +135,19 @@ export async function GET(req: Request) {
     // (12h de retenção no plano Hobby), se um cron como publicações rodou
     // de verdade num dia específico. O corpo da resposta de cada sub-rota
     // fica salvo em "detalhe" pra dar contexto além do ok/erro.
-    await sql`
-      INSERT INTO cron_execucoes (rota, processados, enviados, erros, detalhe)
-      VALUES (
-        ${path}, 1, ${ok ? 1 : 0}, ${ok ? 0 : 1},
-        ${JSON.stringify(resultado).slice(0, 500)}
-      )
-    `.catch(() => null);
+    if (contaControladora) {
+      await comConta(
+        contaControladora.id,
+        () =>
+          sql`
+          INSERT INTO cron_execucoes (rota, processados, enviados, erros, detalhe)
+          VALUES (
+            ${path}, 1, ${ok ? 1 : 0}, ${ok ? 0 : 1},
+            ${JSON.stringify(resultado).slice(0, 500)}
+          )
+        `
+      ).catch(() => null);
+    }
   }
 
   return NextResponse.json({

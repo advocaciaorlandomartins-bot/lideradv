@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import sql from "@/lib/db";
 import { Resend } from "resend";
+import { paraCadaContaAtiva } from "@/lib/contas-loop";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -116,179 +117,192 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  // Sem proteção contra chamada sobreposta (ex: reexecução manual em cima do
-  // disparo agendado do orquestrador, ou um timeout do lado de quem chama
-  // fazendo retry) — essa rota reenvia o digest completo de prazos por
-  // e-mail a cada chamada, sem nenhum "já enviado" por janela de tempo.
-  // Diferente de lembretes/prevbot-retries (lock atômico) ou do resumo
-  // diário (marcador por dia) — aqui um intervalo curto já basta, porque o
-  // conteúdo (prazos dos próximos 7 dias) não muda chamada a chamada.
-  // Achado em auditoria de 2026-10-09.
-  const [ultimaExecucao] = await sql`
-    SELECT executado_em FROM cron_execucoes
-    WHERE rota = '/api/cron/prazos'
-      AND executado_em >= NOW() - INTERVAL '10 minutes'
-    ORDER BY executado_em DESC
-    LIMIT 1
-  `.catch(() => [] as { executado_em: string }[]);
-  if (ultimaExecucao) {
-    return NextResponse.json({
-      ok: true,
-      skipped: true,
-      motivo: "já rodou nos últimos 10 minutos",
-    });
-  }
-
-  try {
-    // Get office email
-    const configRows = await sql`SELECT email FROM escritorio_config LIMIT 1`;
-    const emailDestino =
-      ((configRows[0] as { email?: string } | undefined)?.email ?? "").trim() ||
-      null;
-
-    if (!emailDestino) {
-      return NextResponse.json({ ok: false, reason: "email não configurado" });
-    }
-
-    // "hoje" aqui precisa ser só a DATA (meia-noite), sem hora — misturar
-    // um timestamp com hora (toISOString() em UTC) com datas de vencimento
-    // (sempre meia-noite) faz a subtração em ms dar fracionário e
-    // arredondar errado. Esse cron roda às 14h UTC (11h em Brasília): um
-    // prazo vencendo HOJE calculava diff = -1 dia (14h de diferença vira
-    // "ontem" no arredondamento) e era descartado pelo "if (diff < 0)
-    // continue" — o prazo sumia do e-mail diário no dia exato em que
-    // vencia. Mesmo bug de data-com-hora-vs-data-pura já corrigido em
-    // resumo-diario.ts e outras rotas, só que esta ficou de fora.
-    const hojeISO = new Date().toLocaleDateString("sv-SE", {
-      timeZone: "America/Sao_Paulo",
-    });
-    const hojeUTC = new Date(`${hojeISO}T00:00:00Z`).getTime();
-    const dataMin = hojeISO;
-    const dataMax = new Date(hojeUTC + 7 * 86400000).toISOString().slice(0, 10);
-
-    // Controles vencendo nos próximos 7 dias
-    const controles = await sql`
-      SELECT
-        c.descricao,
-        c.data_evento,
-        c.prazo_interno,
-        c.prioridade,
-        cl.name AS cliente_nome,
-        p.numero AS numero_processo
-      FROM controles c
-      LEFT JOIN clients cl ON cl.id = c.cliente_id
-      LEFT JOIN processos p ON p.id = c.processo_id
-      WHERE (c.status IS NULL OR c.status NOT IN ('concluido', 'cancelado'))
-        AND (
-          (c.data_evento IS NOT NULL AND c.data_evento BETWEEN ${dataMin}::date AND ${dataMax}::date)
-          OR
-          (c.prazo_interno IS NOT NULL AND c.prazo_interno BETWEEN ${dataMin}::date AND ${dataMax}::date)
-        )
-      ORDER BY LEAST(
-        COALESCE(c.data_evento, '9999-12-31'::date),
-        COALESCE(c.prazo_interno, '9999-12-31'::date)
-      ) ASC
-    `;
-
-    // Tarefas vencendo nos próximos 7 dias (crm_tarefas só tem lead_id)
-    const tarefas = await sql`
-      SELECT
-        t.titulo,
-        t.data_vencimento,
-        l.nome AS cliente_nome
-      FROM crm_tarefas t
-      LEFT JOIN crm_leads l ON l.id = t.lead_id
-      WHERE t.concluida = false
-        AND t.data_vencimento IS NOT NULL
-        AND t.data_vencimento BETWEEN ${dataMin}::date AND ${dataMax}::date
-      ORDER BY t.data_vencimento ASC
-    `;
-
-    const items: PrazoItem[] = [];
-
-    for (const c of controles) {
-      const dataBase =
-        (c.prazo_interno as string | null) ?? (c.data_evento as string | null);
-      if (!dataBase) continue;
-      const dataVenc = new Date(dataBase);
-      const diff = Math.round((dataVenc.getTime() - hojeUTC) / 86400000);
-      if (diff < 0) continue;
-      items.push({
-        tipo: "controle",
-        titulo: (c.descricao as string) || "Prazo sem descrição",
-        cliente: (c.cliente_nome as string | null) ?? null,
-        processo: (c.numero_processo as string | null) ?? null,
-        data: dataVenc.toLocaleDateString("pt-BR"),
-        diasRestantes: diff,
-        prioridade: (c.prioridade as string | null) ?? null,
-      });
-    }
-
-    for (const t of tarefas) {
-      const dataVenc = new Date(t.data_vencimento as string);
-      const diff = Math.round((dataVenc.getTime() - hojeUTC) / 86400000);
-      if (diff < 0) continue;
-      items.push({
-        tipo: "tarefa",
-        titulo: (t.titulo as string) || "Tarefa sem título",
-        cliente: (t.cliente_nome as string | null) ?? null,
-        processo: null,
-        data: dataVenc.toLocaleDateString("pt-BR"),
-        diasRestantes: diff,
-        prioridade: null,
-      });
-    }
-
-    items.sort((a, b) => a.diasRestantes - b.diasRestantes);
-
-    if (items.length === 0) {
-      return NextResponse.json({
+  const resultadosPorConta = await paraCadaContaAtiva(async () => {
+    // Sem proteção contra chamada sobreposta (ex: reexecução manual em cima do
+    // disparo agendado do orquestrador, ou um timeout do lado de quem chama
+    // fazendo retry) — essa rota reenvia o digest completo de prazos por
+    // e-mail a cada chamada, sem nenhum "já enviado" por janela de tempo.
+    // Diferente de lembretes/prevbot-retries (lock atômico) ou do resumo
+    // diário (marcador por dia) — aqui um intervalo curto já basta, porque o
+    // conteúdo (prazos dos próximos 7 dias) não muda chamada a chamada.
+    // Achado em auditoria de 2026-10-09.
+    const [ultimaExecucao] = await sql`
+      SELECT executado_em FROM cron_execucoes
+      WHERE rota = '/api/cron/prazos'
+        AND executado_em >= NOW() - INTERVAL '10 minutes'
+      ORDER BY executado_em DESC
+      LIMIT 1
+    `.catch(() => [] as { executado_em: string }[]);
+    if (ultimaExecucao) {
+      return {
         ok: true,
-        enviado: false,
-        reason: "nenhum prazo",
+        skipped: true,
+        motivo: "já rodou nos últimos 10 minutos",
+      };
+    }
+
+    try {
+      // Get office email
+      const configRows = await sql`SELECT email FROM escritorio_config LIMIT 1`;
+      const emailDestino =
+        (
+          (configRows[0] as { email?: string } | undefined)?.email ?? ""
+        ).trim() || null;
+
+      if (!emailDestino) {
+        return { ok: false, reason: "email não configurado" };
+      }
+
+      // "hoje" aqui precisa ser só a DATA (meia-noite), sem hora — misturar
+      // um timestamp com hora (toISOString() em UTC) com datas de vencimento
+      // (sempre meia-noite) faz a subtração em ms dar fracionário e
+      // arredondar errado. Esse cron roda às 14h UTC (11h em Brasília): um
+      // prazo vencendo HOJE calculava diff = -1 dia (14h de diferença vira
+      // "ontem" no arredondamento) e era descartado pelo "if (diff < 0)
+      // continue" — o prazo sumia do e-mail diário no dia exato em que
+      // vencia. Mesmo bug de data-com-hora-vs-data-pura já corrigido em
+      // resumo-diario.ts e outras rotas, só que esta ficou de fora.
+      const hojeISO = new Date().toLocaleDateString("sv-SE", {
+        timeZone: "America/Sao_Paulo",
       });
+      const hojeUTC = new Date(`${hojeISO}T00:00:00Z`).getTime();
+      const dataMin = hojeISO;
+      const dataMax = new Date(hojeUTC + 7 * 86400000)
+        .toISOString()
+        .slice(0, 10);
+
+      // Controles vencendo nos próximos 7 dias
+      const controles = await sql`
+        SELECT
+          c.descricao,
+          c.data_evento,
+          c.prazo_interno,
+          c.prioridade,
+          cl.name AS cliente_nome,
+          p.numero AS numero_processo
+        FROM controles c
+        LEFT JOIN clients cl ON cl.id = c.cliente_id
+        LEFT JOIN processos p ON p.id = c.processo_id
+        WHERE (c.status IS NULL OR c.status NOT IN ('concluido', 'cancelado'))
+          AND (
+            (c.data_evento IS NOT NULL AND c.data_evento BETWEEN ${dataMin}::date AND ${dataMax}::date)
+            OR
+            (c.prazo_interno IS NOT NULL AND c.prazo_interno BETWEEN ${dataMin}::date AND ${dataMax}::date)
+          )
+        ORDER BY LEAST(
+          COALESCE(c.data_evento, '9999-12-31'::date),
+          COALESCE(c.prazo_interno, '9999-12-31'::date)
+        ) ASC
+      `;
+
+      // Tarefas vencendo nos próximos 7 dias (crm_tarefas só tem lead_id)
+      const tarefas = await sql`
+        SELECT
+          t.titulo,
+          t.data_vencimento,
+          l.nome AS cliente_nome
+        FROM crm_tarefas t
+        LEFT JOIN crm_leads l ON l.id = t.lead_id
+        WHERE t.concluida = false
+          AND t.data_vencimento IS NOT NULL
+          AND t.data_vencimento BETWEEN ${dataMin}::date AND ${dataMax}::date
+        ORDER BY t.data_vencimento ASC
+      `;
+
+      const items: PrazoItem[] = [];
+
+      for (const c of controles) {
+        const dataBase =
+          (c.prazo_interno as string | null) ??
+          (c.data_evento as string | null);
+        if (!dataBase) continue;
+        const dataVenc = new Date(dataBase);
+        const diff = Math.round((dataVenc.getTime() - hojeUTC) / 86400000);
+        if (diff < 0) continue;
+        items.push({
+          tipo: "controle",
+          titulo: (c.descricao as string) || "Prazo sem descrição",
+          cliente: (c.cliente_nome as string | null) ?? null,
+          processo: (c.numero_processo as string | null) ?? null,
+          data: dataVenc.toLocaleDateString("pt-BR"),
+          diasRestantes: diff,
+          prioridade: (c.prioridade as string | null) ?? null,
+        });
+      }
+
+      for (const t of tarefas) {
+        const dataVenc = new Date(t.data_vencimento as string);
+        const diff = Math.round((dataVenc.getTime() - hojeUTC) / 86400000);
+        if (diff < 0) continue;
+        items.push({
+          tipo: "tarefa",
+          titulo: (t.titulo as string) || "Tarefa sem título",
+          cliente: (t.cliente_nome as string | null) ?? null,
+          processo: null,
+          data: dataVenc.toLocaleDateString("pt-BR"),
+          diasRestantes: diff,
+          prioridade: null,
+        });
+      }
+
+      items.sort((a, b) => a.diasRestantes - b.diasRestantes);
+
+      if (items.length === 0) {
+        return {
+          ok: true,
+          enviado: false,
+          reason: "nenhum prazo",
+        };
+      }
+
+      const resendKey = process.env.RESEND_API_KEY;
+      if (!resendKey) {
+        return { ok: false, reason: "RESEND_API_KEY ausente" };
+      }
+
+      const resend = new Resend(resendKey);
+      const hojeLabel = new Date().toLocaleDateString("pt-BR", {
+        timeZone: "America/Sao_Paulo",
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      });
+
+      await resend.emails.send({
+        from: "LiderAdv <onboarding@resend.dev>",
+        to: emailDestino,
+        subject: `[LiderAdv] ⏰ ${items.length} prazo${items.length !== 1 ? "s" : ""} vencendo nos próximos 7 dias`,
+        html: buildHtml(items, hojeLabel),
+        text: items
+          .map(
+            (i) =>
+              `${urgencyLabel(i.diasRestantes).toUpperCase()} — ${i.titulo} (${i.data})${i.cliente ? ` | ${i.cliente}` : ""}`
+          )
+          .join("\n"),
+      });
+
+      return {
+        ok: true,
+        enviado: true,
+        para: emailDestino,
+        totalItens: items.length,
+      };
+    } catch (err) {
+      console.error(
+        "[cron/prazos] erro:",
+        err instanceof Error ? err.message : String(err)
+      );
+      return { ok: false, error: "Erro interno." };
     }
+  });
 
-    const resendKey = process.env.RESEND_API_KEY;
-    if (!resendKey) {
-      return NextResponse.json({ ok: false, reason: "RESEND_API_KEY ausente" });
-    }
-
-    const resend = new Resend(resendKey);
-    const hojeLabel = new Date().toLocaleDateString("pt-BR", {
-      timeZone: "America/Sao_Paulo",
-      weekday: "long",
-      day: "numeric",
-      month: "long",
-    });
-
-    await resend.emails.send({
-      from: "LiderAdv <onboarding@resend.dev>",
-      to: emailDestino,
-      subject: `[LiderAdv] ⏰ ${items.length} prazo${items.length !== 1 ? "s" : ""} vencendo nos próximos 7 dias`,
-      html: buildHtml(items, hojeLabel),
-      text: items
-        .map(
-          (i) =>
-            `${urgencyLabel(i.diasRestantes).toUpperCase()} — ${i.titulo} (${i.data})${i.cliente ? ` | ${i.cliente}` : ""}`
-        )
-        .join("\n"),
-    });
-
-    return NextResponse.json({
-      ok: true,
-      enviado: true,
-      para: emailDestino,
-      totalItens: items.length,
-    });
-  } catch (err) {
-    console.error(
-      "[cron/prazos] erro:",
-      err instanceof Error ? err.message : String(err)
-    );
-    return NextResponse.json(
-      { ok: false, error: "Erro interno." },
-      { status: 500 }
-    );
-  }
+  return NextResponse.json({
+    ok: true,
+    contas: resultadosPorConta.map((r) => ({
+      contaId: r.conta.id,
+      slug: r.conta.slug,
+      resultado: r.resultado,
+      erro: r.erro,
+    })),
+  });
 }

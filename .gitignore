@@ -54,3 +54,5 @@ screenshots/
 .vercel
 
 .env*
+
+.worktrees/

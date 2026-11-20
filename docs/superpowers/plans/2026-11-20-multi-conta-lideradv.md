@@ -662,6 +662,19 @@ git add src/lib/contas-loop.ts src/lib/contas-loop.test.ts src/app/api/db/migrat
 git commit -m "feat: migrations e crons rodam pra toda conta ativa"
 ```
 
+- [ ] **Step 8 (added during review — real, undisclosed regression in failure visibility): restore the aggregate-failure HTTP signal for `lembretes`, `prazos`, `prevbot-retries`.**
+
+Before this task, each of these 3 routes' single `try/catch` returned an HTTP 500 on total failure. After wrapping in `paraCadaContaAtiva`, that same `catch` now lives INSIDE the per-conta callback and returns a plain object — the outer handler always responds `200`/`{ok:true,...}` regardless of whether every single conta's callback failed. This matters operationally: `src/app/api/cron/orquestrador/route.ts` reads the HTTP response's own `.ok` (2xx/not-2xx) to decide the heartbeat's `ok`/`erros` fields written to `cron_execucoes` — it will now log `ok:true` even when a sub-route failed for every conta. This codebase has already been burned once by exactly this class of silently-swallowed cron failure (see `orquestrador/route.ts`'s own `TIMEOUT_MS_POR_ROTA` comment about a prior 15-day silent `publicacoes` outage) — don't reintroduce it.
+
+Fix, in each of the 3 routes: after `paraCadaContaAtiva` returns, derive whether ANY conta's callback actually failed (each route's per-conta callback shape differs slightly — check each one's own `catch` block to see exactly how it signals failure in its returned object, e.g. an `error` field vs. a missing `ok: true`) and return a non-2xx status (keep it simple — HTTP 500, matching the pre-task behavior) when at least one conta failed, while still including the full per-conta breakdown in the body so nothing already useful is lost. Do this for exactly these 3 files — the other 6 cron routes + migrate weren't flagged with this issue (confirm each of those 6 either never had this single-try/catch-to-500 pattern, or already preserves equivalent signaling, before assuming they're fine; if one of them has the same gap, fix it too).
+
+- [ ] **Step 9: Run `tsc --noEmit` (clean) and manually trace through each of the 3 fixed routes' logic once more to confirm a single-conta failure among several contas still returns a clear per-conta breakdown (not just a blunt "something somewhere failed")**, then commit:
+
+```bash
+git add src/app/api/cron/lembretes/route.ts src/app/api/cron/prazos/route.ts src/app/api/cron/prevbot-retries/route.ts
+git commit -m "fix: lembretes/prazos/prevbot-retries voltam a sinalizar falha agregada"
+```
+
 ---
 
 ### Task 8: Pin the 3 external webhook receivers to the controlling conta

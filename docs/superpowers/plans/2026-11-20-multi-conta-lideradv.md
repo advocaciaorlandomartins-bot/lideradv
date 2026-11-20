@@ -473,6 +473,19 @@ git add src/lib/auth-actions.ts
 git commit -m "feat: login resolve a conta controladora antes de autenticar"
 ```
 
+- [ ] **Step 5 (added during Task 5's own manual verification — real regression found, blocks this task's definition of done): fix `getEscritorioConfig()` for anonymous visitors.**
+
+`/login` itself (and the favicon/apple-icon/manifest routes, which also call `getEscritorioConfig()` via `getBrandingSrcs`/`getIconPng` in `src/lib/branding.ts`) 500s for EVERY visitor who has no session cookie yet — because Task 4's fix made `getEscritorioConfig()` resolve `contaIdAtual()` ambiently, and an anonymous visitor has no cookie, no bearer token, no `comConta` override to resolve from. This breaks the login page for literally everyone, including Orlando, not just future locação tenants — found by actually running the app, exactly the kind of regression Step 3 exists to catch.
+
+Fix, in `src/lib/escritorio-db.ts`: inside the public `getEscritorioConfig()` wrapper (not the inner `unstable_cache`d function — leave that one's per-conta behavior from Task 4 untouched), catch the case where ambient resolution has nothing to go on and fall back to the controlling conta's id (`buscarContaControladora()`). This is safe specifically because this function only ever returns public branding/PDF-formatting data (logo URLs, fonts, margins) — never client/case data — so an anonymous visitor seeing the controlling conta's branding by default (matching the same "no slug → controlling conta" rule login already follows) has no confidentiality consequence, only a cosmetic one once Task 6's slug-aware login exists. Do not apply this same "fall back to controladora" fallback anywhere else in the project — every other `contaIdAtual()`/`sql` caller must keep failing closed.
+
+- [ ] **Step 6: Manually re-verify `/login` (and ideally the favicon route) load without error for a request with no session cookie at all**, then commit:
+
+```bash
+git add src/lib/escritorio-db.ts
+git commit -m "fix: getEscritorioConfig cai pra conta controladora sem sessão"
+```
+
 ---
 
 ## Phase 3 — Bootstrap paths (login by slug, PrevBot integration token)

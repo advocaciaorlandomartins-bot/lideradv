@@ -104,11 +104,17 @@ export async function criarConta(dados: {
   nome: string;
   databaseUrl: string;
   prevbotApiKeyHash?: string;
+  // Omitido (ou undefined) = true, pra não quebrar quem já chama criarConta
+  // sem esse campo (script avulso da Task 5). Task 11 passa `false`
+  // explicitamente, pra nunca existir — nem por um instante — uma linha
+  // `ativo=true` sem migration nem usuário nenhum (o INSERT puro, sem esse
+  // parâmetro, nasceria ativo=true por padrão do schema).
+  ativo?: boolean;
 }): Promise<Conta> {
   const databaseUrlEnc = cifrar(dados.databaseUrl);
   const rows = await sql`
-    INSERT INTO contas (slug, nome, database_url_enc, prevbot_api_key_hash)
-    VALUES (${dados.slug}, ${dados.nome}, ${databaseUrlEnc}, ${dados.prevbotApiKeyHash ?? null})
+    INSERT INTO contas (slug, nome, database_url_enc, prevbot_api_key_hash, ativo)
+    VALUES (${dados.slug}, ${dados.nome}, ${databaseUrlEnc}, ${dados.prevbotApiKeyHash ?? null}, ${dados.ativo ?? true})
     RETURNING ${sql.unsafe(SELECT_COLUMNS)}
   `;
   return mapRow(rows[0]);

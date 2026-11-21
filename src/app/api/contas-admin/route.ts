@@ -7,22 +7,25 @@
  * POST, em ordem:
  *   1. valida slug/nome e confirma que o slug ainda não existe.
  *   2. cria o branch Neon a partir do molde (criarBranchParaConta, Task 9).
- *   3. registra a linha em `contas` (criarConta, Task 3) — o schema cria
- *      essa linha com ativo=true por padrão (migrations-controle/001).
- *   4. a PRIMEIRA coisa depois do INSERT é virar ativo=false: fecha a
- *      janela em que essa conta existiria, alcançável por login, sem
- *      migration nem usuário nenhum.
- *   5. roda as migrations (rodarMigrations, Task 7) dentro de
+ *   3. registra a linha em `contas` (criarConta, Task 3) JÁ com ativo=false
+ *      explícito — nunca existe, nem por um instante, uma linha ativo=true
+ *      sem migration nem usuário nenhum (o schema default dessa coluna é
+ *      true; sem passar `ativo: false` no próprio INSERT, haveria uma
+ *      janela até um atualizarConta(...) separado fechar ela depois).
+ *   4. roda as migrations (rodarMigrations, Task 7) dentro de
  *      comConta(novaConta.id, ...) — só nessa conta nova, não no loop
  *      global de /api/db/migrate.
- *   6. cria o usuário Administrador(a) da firma e o usuário sintético de
+ *   5. cria o usuário Administrador(a) da firma e o usuário sintético de
  *      suporte (e_suporte=true, design doc "entrar como").
- *   7. só então volta ativo=true.
+ *   6. só então volta ativo=true.
  *
- * Qualquer falha entre os passos 3 e 7 deixa a conta com ativo=false (nunca
+ * Qualquer falha entre os passos 3 e 6 deixa a conta com ativo=false (nunca
  * alcançável por login — nem cookie nem bearer, ver db.ts/resolverContaAtual)
  * e devolve o id da linha (se já existir) na resposta de erro, pra inspeção
- * manual — nunca um 500 silencioso sem rastro.
+ * manual — nunca um 500 silencioso sem rastro. Uma falha entre os passos 2 e
+ * 3 (branch Neon real criado, criarConta seguinte falhando) devolve
+ * branchId + slug na resposta de erro, pelo mesmo motivo: sem isso, esse
+ * branch cobrado ficaria sem rastro nenhum no sistema.
  */
 
 import crypto from "crypto";
@@ -168,27 +171,41 @@ export async function POST(request: Request) {
 
   let novaConta: Awaited<ReturnType<typeof criarConta>>;
   try {
+    // ativo:false explícito — a linha nunca existe, nem por um instante,
+    // com ativo=true sem migration nem usuário nenhum (o schema default
+    // dessa coluna é true; sem passar isso aqui, haveria uma janela entre
+    // o INSERT e um atualizarConta(..., {ativo:false}) separado).
     novaConta = await criarConta({
       slug,
       nome,
       databaseUrl: branch.databaseUrl,
       prevbotApiKeyHash: hashApiKey(prevbotApiKeyPlaintext),
+      ativo: false,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    // branchId + slug aqui — diferente dos outros catches desta rota (que
+    // já têm contaId/slug), esta é a ÚNICA falha onde um branch Neon REAL
+    // (cobrado) já existe mas nenhuma linha em `contas` chegou a ser
+    // criada pra registrar isso — sem o branchId aqui, esse branch ficava
+    // sem rastro nenhum no sistema (corrida de slug, soluço do banco de
+    // controle etc.).
     return NextResponse.json(
-      { error: `Falha ao registrar a conta: ${msg}` },
+      {
+        error: `Falha ao registrar a conta: ${msg}`,
+        branchId: branch.branchId,
+        slug,
+      },
       { status: 500 }
     );
   }
 
-  // A linha em `contas` já existe aqui (ativo=true por padrão do schema).
-  // Tudo a partir daqui — incluindo o próprio "virar ativo=false" — está no
-  // mesmo try/catch: qualquer falha cai no catch abaixo, que nunca deixa a
-  // conta alcançável por login (ver comentário no topo do arquivo).
+  // A linha em `contas` já existe aqui, já ativo=false (passado direto pro
+  // criarConta acima — nunca houve janela com ativo=true). Tudo a partir
+  // daqui está no mesmo try/catch: qualquer falha cai no catch abaixo, que
+  // nunca deixa a conta alcançável por login (ver comentário no topo do
+  // arquivo).
   try {
-    await atualizarConta(novaConta.id, { ativo: false });
-
     const resultadosMigracao = await comConta(novaConta.id, rodarMigrations);
     const falhas = resultadosMigracao.filter((m) => !m.ok);
     if (falhas.length > 0) {

@@ -105,10 +105,16 @@ describe("POST /api/contas-admin", () => {
     // chave PrevBot em texto puro, só nesta resposta
     expect(json.prevbotApiKey).toMatch(/^[0-9a-f]{64}$/);
 
-    // ordem: ativo=false fechando a janela, só true no final
-    const chamadasAtivo = atualizarContaMock.mock.calls.map((c) => c[1]);
-    expect(chamadasAtivo[0]).toEqual({ ativo: false });
-    expect(chamadasAtivo[chamadasAtivo.length - 1]).toEqual({ ativo: true });
+    // ativo:false foi passado direto no INSERT (criarConta) — nunca existiu
+    // uma linha ativo=true, nem por um instante. atualizarConta só é
+    // chamado UMA vez, no final, pra virar ativo=true.
+    expect(criarContaMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ativo: false })
+    );
+    expect(atualizarContaMock).toHaveBeenCalledTimes(1);
+    expect(atualizarContaMock).toHaveBeenCalledWith(CONTA_ID, {
+      ativo: true,
+    });
 
     // os dois INSERTs em usuarios (admin da firma + usuário de suporte)
     expect(sqlMock).toHaveBeenCalledTimes(2);
@@ -133,15 +139,10 @@ describe("POST /api/contas-admin", () => {
     expect(json.slug).toBe("silva-advogados");
     expect(String(json.detalhe)).toContain("conexão caiu");
 
-    // atualizarConta só foi chamado pra FECHAR a janela (ativo=false) —
-    // nunca pra reabrir (ativo=true)
-    expect(atualizarContaMock).toHaveBeenCalledWith(CONTA_ID, {
-      ativo: false,
-    });
-    expect(atualizarContaMock).not.toHaveBeenCalledWith(
-      CONTA_ID,
-      expect.objectContaining({ ativo: true })
-    );
+    // a linha já nasceu ativo=false (passado direto pro criarConta) —
+    // atualizarConta nunca precisa ser chamado pra fechar nada, e nunca é
+    // chamado pra reabrir (ativo=true)
+    expect(atualizarContaMock).not.toHaveBeenCalled();
 
     // nenhum usuário chegou a ser criado
     expect(sqlMock).not.toHaveBeenCalled();
@@ -162,11 +163,24 @@ describe("POST /api/contas-admin", () => {
     expect(res.status).toBe(500);
     expect(json.contaId).toBe(CONTA_ID);
     expect(String(json.detalhe)).toContain("password_reset_tokens");
-    expect(atualizarContaMock).not.toHaveBeenCalledWith(
-      CONTA_ID,
-      expect.objectContaining({ ativo: true })
-    );
+    expect(atualizarContaMock).not.toHaveBeenCalled();
     expect(sqlMock).not.toHaveBeenCalled();
+  });
+
+  it("branch Neon criado mas criarConta falha: erro devolve branchId + slug pra inspeção manual", async () => {
+    criarContaMock.mockRejectedValue(new Error("conexão com o banco caiu"));
+
+    const { POST } = await import("./route");
+    const res = await POST(
+      postRequest({ slug: "silva-advogados", nome: "Silva Advogados" })
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(500);
+    expect(json.branchId).toBe("br-novo");
+    expect(json.slug).toBe("silva-advogados");
+    expect(String(json.error)).toContain("conexão com o banco caiu");
+    expect(atualizarContaMock).not.toHaveBeenCalled();
   });
 
   it("recusa slug já existente (inativo) e devolve o id pra inspeção, sem tocar no Neon", async () => {

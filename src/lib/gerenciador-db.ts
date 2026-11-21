@@ -508,11 +508,13 @@ async function _getGerenciadorData(contaId: string): Promise<GerenciadorData> {
       LIMIT 8
     `,
 
-      // 17. Equipe — usuários ativos
+      // 17. Equipe — usuários ativos. e_suporte = FALSE (achado 8c da
+      // re-revisão): o usuário sintético de suporte não é alguém da
+      // equipe real do escritório.
       sql`
       SELECT id::text, login, nome, categoria
       FROM usuarios
-      WHERE ativo = TRUE
+      WHERE ativo = TRUE AND e_suporte = FALSE
       ORDER BY nome ASC
     `,
 

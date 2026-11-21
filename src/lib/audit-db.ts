@@ -146,6 +146,10 @@ const JANELA_ONLINE_MS = 5 * 60_000;
  * login — ver session.ts). */
 export async function getStatusEquipe(): Promise<StatusEquipeRow[]> {
   try {
+    // e_suporte = FALSE (achado 8c da re-revisão): o usuário sintético de
+    // suporte não é alguém real da equipe — não deve aparecer na lista de
+    // presença (e, se estivesse "entrar como" ativo, nem deveria vazar que
+    // uma sessão de suporte está em andamento pra quem olha Auditoria).
     const rows = await sql`
       SELECT
         u.id::text, u.nome, u.login, u.categoria,
@@ -161,7 +165,7 @@ export async function getStatusEquipe(): Promise<StatusEquipeRow[]> {
           ORDER BY created_at DESC LIMIT 1
         ) AS ultimo_logout
       FROM usuarios u
-      WHERE u.ativo = true
+      WHERE u.ativo = true AND u.e_suporte = FALSE
       ORDER BY u.nome
     `;
 

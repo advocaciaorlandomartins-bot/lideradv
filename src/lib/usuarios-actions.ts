@@ -157,9 +157,16 @@ export async function updateUsuarioAction(
     const vaiDeixarDeSerAdminAtivo =
       categoriaFinal !== "Administrador(a)" || !ativo;
     if (alvoEraAdminAtivo && vaiDeixarDeSerAdminAtivo) {
+      // e_suporte = FALSE (achado 8c da re-revisão, regressão do próprio fix
+      // de C2): o usuário sintético de suporte agora nasce ativo=true
+      // (necessário pra "entrar como" funcionar — ver route.ts), então sem
+      // este filtro ele contava como um segundo Administrador(a) ativo,
+      // deixando alguém com permissão de editar usuários (não precisa ser
+      // admin) rebaixar/desativar o único admin REAL de um escritório
+      // locado. Mesmo padrão já usado em usuarios-db.ts/getAllUsuarios.
       const [{ total }] = await sql`
         SELECT COUNT(*)::int AS total FROM usuarios
-        WHERE categoria = 'Administrador(a)' AND ativo = true
+        WHERE categoria = 'Administrador(a)' AND ativo = true AND e_suporte = FALSE
       `;
       if (Number(total) <= 1) {
         return {
@@ -251,9 +258,11 @@ export async function deleteUsuarioAction(
   const [alvo] =
     await sql`SELECT categoria FROM usuarios WHERE id = ${id}::uuid`;
   if (alvo?.categoria === "Administrador(a)") {
+    // e_suporte = FALSE — mesmo motivo do guard em updateUsuarioAction
+    // acima (achado 8c da re-revisão).
     const [{ total }] = await sql`
       SELECT COUNT(*)::int AS total FROM usuarios
-      WHERE categoria = 'Administrador(a)' AND ativo = true
+      WHERE categoria = 'Administrador(a)' AND ativo = true AND e_suporte = FALSE
     `;
     if (Number(total) <= 1) {
       return {

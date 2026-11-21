@@ -10,6 +10,7 @@ import {
   tramitaSignAtivo,
   tramitaGarantirProcessoCadastrado,
   tramitaBuscarMovimentacoes,
+  contaAutorizadaParaChamarTramitaSign,
 } from "./tramitasign";
 import { inserirMovimentacoes } from "./movimentacoes-db";
 
@@ -169,6 +170,18 @@ export async function adicionarOabTramitaSign(
   estado: string,
   nomeAdvogado: string
 ): Promise<{ ok: boolean; erro?: string }> {
+  // Achado 8b da re-revisão (mesma classe de C3/8a): sem isso, esta função
+  // cadastrava a OAB/nome de advogado do escritório QUE CHAMOU dentro da
+  // conta TramitaSign DO ORLANDO (login/senha globais do processo) — toda
+  // a função é bloqueada pra qualquer conta que não seja a controladora,
+  // não só uma chamada interna.
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    console.log(
+      "[TramitaSync] adicionarOabTramitaSign: integração não configurada pra esta conta."
+    );
+    return { ok: false, erro: "integração não configurada pra esta conta" };
+  }
+
   const email = process.env.TRAMITASIGN_LOGIN_EMAIL;
   const password = process.env.TRAMITASIGN_LOGIN_PASSWORD;
   if (!email || !password)
@@ -330,6 +343,29 @@ export async function sincronizarTramitaSign(dias = 30): Promise<{
   metodo: string;
   erro?: string;
 }> {
+  // Achado 8a da re-revisão, Critical — mesma classe de C3 mas PIOR: a
+  // guarda já aplicada em tramitaBuscarPublicacoesAPI (tramitasign.ts) faz
+  // o Método 1 devolver [] pra uma conta não-controladora — mas o código
+  // abaixo entendia um [] como "API não achou nada, tenta scraping como
+  // verificação" e caía pro Método 2 (scraping com o LOGIN GLOBAL,
+  // TRAMITASIGN_LOGIN_EMAIL/PASSWORD — a conta do próprio Orlando),
+  // inserindo as publicações REAIS do escritório dele no banco da OUTRA
+  // conta via inserirPublicacoes. Pior que vazamento: contamina o caso de
+  // um escritório locado com processo do Orlando. A guarda aqui bloqueia a
+  // função INTEIRA — Método 1 e Método 2 — pra qualquer conta que não seja
+  // a controladora, não só a chamada interna à API.
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    console.log(
+      "[TramitaSync] sincronizarTramitaSign: integração não configurada pra esta conta."
+    );
+    return {
+      inseridos: 0,
+      pulados: 0,
+      metodo: "nenhum",
+      erro: "integração não configurada pra esta conta",
+    };
+  }
+
   // ── Método 1: API REST via Bearer token (preferido) ──────────────────────
   if (tramitaSignAtivo()) {
     try {

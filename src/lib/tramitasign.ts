@@ -36,7 +36,12 @@ const TRAMITA_PLANILHA_BASE = "https://planilha.tramitacaointeligente.com.br";
 // conta recebe um resultado "vazio"/null/false claro, com log, nunca uma
 // chamada real. Uma config de outbound de verdade por conta é trabalho de
 // produto novo, fora de escopo deste plano.
-async function contaAutorizadaParaChamarTramitaSign(): Promise<boolean> {
+// Exportada (não só local a este arquivo) — achado 8a/8b da re-revisão:
+// tramitasign-sync.ts precisa do MESMO guard pra sincronizarTramitaSign e
+// adicionarOabTramitaSign (ver esse arquivo), e reusar esta única
+// implementação evita uma 4ª cópia divergente da mesma lógica
+// security-sensitive (contaIdAtual() + buscarContaControladora()).
+export async function contaAutorizadaParaChamarTramitaSign(): Promise<boolean> {
   try {
     const [contaId, controladora] = await Promise.all([
       contaIdAtual(),

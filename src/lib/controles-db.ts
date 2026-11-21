@@ -206,10 +206,14 @@ export async function getProcessosForControle(): Promise<ProcessoOption[]> {
 }
 
 export async function getUsuariosForControle(): Promise<UsuarioOption[]> {
+  // e_suporte = FALSE (achado 8c da re-revisão): o usuário sintético de
+  // suporte não é alguém real do escritório — não pode aparecer como
+  // opção de responsável num controle. Mesmo padrão de
+  // usuarios-db.ts/getAllUsuarios.
   const rows = await sql`
     SELECT id::text, login, nome, colaborador_id::text
     FROM usuarios
-    WHERE ativo = TRUE
+    WHERE ativo = TRUE AND e_suporte = FALSE
     ORDER BY nome ASC
   `;
   return rows.map((r) => ({

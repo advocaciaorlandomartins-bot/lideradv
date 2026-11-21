@@ -398,12 +398,21 @@ function Painel({ token, onSair }: { token: string; onSair: () => void }) {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex gap-3">
-                      <button
-                        onClick={() => entrarComo(conta)}
-                        className="font-semibold text-[#005DFF] hover:underline"
-                      >
-                        Entrar como
-                      </button>
+                      {/* A conta controladora (escritório do próprio
+                          Orlando) não tem usuário sintético de suporte —
+                          ela nunca passa pelo provisionamento da Task 11
+                          que cria esse usuário. "Entrar como" nela sempre
+                          devolveria 500 ("Usuário de suporte não
+                          encontrado"), então nem oferece o botão, mesmo
+                          padrão já usado abaixo para "Desativar". */}
+                      {!conta.eContaControladora && (
+                        <button
+                          onClick={() => entrarComo(conta)}
+                          className="font-semibold text-[#005DFF] hover:underline"
+                        >
+                          Entrar como
+                        </button>
+                      )}
                       {!conta.eContaControladora && (
                         <button
                           onClick={() => alternarAtivo(conta)}

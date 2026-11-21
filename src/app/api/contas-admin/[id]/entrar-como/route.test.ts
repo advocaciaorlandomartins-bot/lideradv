@@ -15,9 +15,27 @@ const sqlMock = vi.fn(
     ..._values: unknown[]
   ): Promise<Record<string, unknown>[]> => []
 );
+
+// comConta aqui replica fielmente o comportamento real de src/lib/db.ts
+// (busca a conta, lança ContaInvalidaOuInativaError se não existir ou
+// estiver inativa, senão roda fn()) — de propósito, em vez de um
+// passthrough puro (`(_id, fn) => fn()`). Foi exatamente esse passthrough
+// que deixou passar, sem nenhum teste pegar, uma conta inativa estourando
+// num 500 não tratado na rota (a checagem real de `ativo` nunca era
+// exercitada). ContaInvalidaOuInativaError é a MESMA classe que a rota
+// importa de "@/lib/db" — precisa ser, porque o `instanceof` da rota só
+// funciona comparando contra o que este mock exporta.
+class ContaInvalidaOuInativaError extends Error {}
 vi.mock("@/lib/db", () => ({
   default: sqlMock,
-  comConta: (_id: string, fn: () => unknown) => fn(),
+  ContaInvalidaOuInativaError,
+  comConta: async (contaId: string, fn: () => unknown) => {
+    const conta = await buscarContaPorIdMock(contaId);
+    if (!conta || !conta.ativo) {
+      throw new ContaInvalidaOuInativaError("conta inválida ou inativa");
+    }
+    return fn();
+  },
 }));
 
 const createSessionMock = vi.fn();
@@ -122,6 +140,33 @@ describe("POST /api/contas-admin/[id]/entrar-como", () => {
     const { POST } = await import("./route");
     const res = await POST(postRequest(), params());
     expect(res.status).toBe(500);
+    expect(createSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("409 claro (não um 500 bruto) se a conta existe mas está inativa", async () => {
+    // Conta EXISTE (passa o 404 do topo da rota) mas ativo:false — o
+    // comConta mockado acima (que replica o comportamento real) lança
+    // ContaInvalidaOuInativaError pra esse caso, e a rota precisa
+    // capturar isso, não deixar propagar como 500.
+    buscarContaPorIdMock.mockResolvedValue({
+      id: CONTA_ID,
+      slug: "silva-advogados",
+      nome: "Silva Advogados",
+      databaseUrlEnc: "enc",
+      ativo: false,
+      eContaControladora: false,
+      prevbotApiKeyHash: "hash",
+      createdAt: "2026-11-20T00:00:00.000Z",
+    });
+
+    const { POST } = await import("./route");
+    const res = await POST(postRequest(), params());
+    const json = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(json.contaId).toBe(CONTA_ID);
+    expect(json.slug).toBe("silva-advogados");
+    expect(String(json.error)).toContain("inativa");
     expect(createSessionMock).not.toHaveBeenCalled();
   });
 });

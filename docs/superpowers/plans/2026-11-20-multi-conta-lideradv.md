@@ -940,6 +940,21 @@ git add src/app/api/contas-admin/[id]/entrar-como src/app/contas-admin
 git commit -m "feat: entrar como escritório locado, pro suporte"
 ```
 
+- [ ] **Step 8 (added during review — the route's own documented intent doesn't work): fix "entrar como" on an inactive conta.**
+
+The route's comment says it deliberately doesn't check `conta.ativo` up front, specifically so support can "entrar como" a conta left inactive by a partially-failed provisioning (Task 11's own `ativo=false`-until-everything-succeeds guarantee) to investigate what went wrong. But the route then calls `comConta(conta.id, ...)` with no `try/catch` around it — and `comConta` (Task 4, already approved, do not weaken this invariant) unconditionally throws `ContaInvalidaOuInativaError` for any inactive conta. The result: exactly the one case this route's comment exists for produces an unhandled 500, not the clean diagnostic flow described.
+
+Fix: wrap the `comConta(conta.id, ...)` call in a `try/catch`; on `err instanceof ContaInvalidaOuInativaError` (import it from `src/lib/db.ts`), return a clear, structured response (e.g. 409 with `{ error: "Esta conta está inativa — não é possível entrar como suporte até o provisionamento ser concluído ou a conta reativada.", contaId: conta.id, slug: conta.slug }`) instead of letting the exception propagate. Then fix the route's own comment to accurately describe this behavior (support gets a clear, actionable error for an inactive conta — it does NOT get a working impersonated session into a half-provisioned firm's data, since that would require weakening `comConta`'s invariant, which this fix does not do). Add a test that sets the mocked conta's `ativo: false` and asserts the 409 response — do not mock `comConta` as a bare pass-through for this test (the prior test suite's over-mocking of `comConta` as `(_id, fn) => fn()` is exactly why this gap went uncaught; this new test must exercise the real `ativo` check, e.g. by mocking `buscarContaPorId` to return `ativo: false` and letting the real `comConta` logic run, or by mocking `comConta` itself to faithfully replicate the throw for this one test case).
+
+Also, two Minor items worth a one-line fix each while in this file: (a) `contas-admin/page.tsx` should hide/disable the "Entrar como" button for `eContaControladora` contas, mirroring how "Desativar" is already conditionally hidden (there's no synthetic support user for the controlling conta); (b) `route.ts`'s own `buscarContaPorId(id)` call right before `comConta` is redundant with the one `comConta` already does internally — remove the route's own redundant call and read whatever `comConta`'s own resolution already confirmed, if there's a clean way to do that, or leave a one-line comment explaining why both calls exist if removing one isn't straightforward.
+
+- [ ] **Step 9: Run the full suite (must include a real, non-bypassed test for the inactive-conta path), `tsc --noEmit` clean**, then commit:
+
+```bash
+git add src/app/api/contas-admin/[id]/entrar-como src/app/contas-admin/page.tsx
+git commit -m "fix: entrar como trata conta inativa sem crash e some pra conta controladora"
+```
+
 ---
 
 ## Phase 6 — Final regression pass

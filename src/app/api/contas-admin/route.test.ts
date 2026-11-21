@@ -22,7 +22,10 @@ vi.mock("@/lib/neon-provisionamento", () => ({
 }));
 
 const sqlMock = vi.fn(
-  async (_strings: TemplateStringsArray, ..._values: unknown[]) => []
+  async (
+    _strings: TemplateStringsArray,
+    ..._values: unknown[]
+  ): Promise<Record<string, unknown>[]> => []
 );
 vi.mock("@/lib/db", () => ({
   default: sqlMock,
@@ -255,5 +258,66 @@ describe("GET /api/contas-admin", () => {
     expect(json.contas[0].slug).toBe("silva-advogados");
     expect(JSON.stringify(json)).not.toContain("segredo-cifrado");
     expect(JSON.stringify(json)).not.toContain("hash-secreto");
+  });
+
+  it("inclui saúde básica (colaboradores/clientes) por conta, sem derrubar a listagem se uma conta falhar", async () => {
+    listarContasAtivasMock.mockResolvedValue([
+      {
+        id: CONTA_ID,
+        slug: "silva-advogados",
+        nome: "Silva Advogados",
+        databaseUrlEnc: "enc",
+        ativo: true,
+        eContaControladora: false,
+        prevbotApiKeyHash: "hash",
+        createdAt: "2026-11-20T00:00:00.000Z",
+      },
+    ]);
+    sqlMock
+      .mockResolvedValueOnce([{ n: 3 }]) // colaboradores
+      .mockResolvedValueOnce([{ n: 7 }]); // clientes
+
+    const { GET } = await import("./route");
+    const res = await GET(
+      new Request("http://localhost/api/contas-admin", {
+        headers: { authorization: "Bearer token-valido" },
+      })
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.contas[0].saude).toEqual({
+      ok: true,
+      colaboradores: 3,
+      clientes: 7,
+    });
+  });
+
+  it("marca saude.ok=false (sem derrubar a resposta) se a conta estiver inacessível", async () => {
+    listarContasAtivasMock.mockResolvedValue([
+      {
+        id: CONTA_ID,
+        slug: "silva-advogados",
+        nome: "Silva Advogados",
+        databaseUrlEnc: "enc",
+        ativo: true,
+        eContaControladora: false,
+        prevbotApiKeyHash: "hash",
+        createdAt: "2026-11-20T00:00:00.000Z",
+      },
+    ]);
+    sqlMock.mockRejectedValue(new Error("conexão caiu"));
+
+    const { GET } = await import("./route");
+    const res = await GET(
+      new Request("http://localhost/api/contas-admin", {
+        headers: { authorization: "Bearer token-valido" },
+      })
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.contas[0].saude.ok).toBe(false);
+    expect(json.contas[0].saude.erro).toContain("conexão caiu");
   });
 });

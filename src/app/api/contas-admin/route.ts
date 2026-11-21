@@ -55,21 +55,65 @@ function naoAutorizado() {
   return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
 }
 
+// Saúde básica de uma conta (design doc: "ver saúde básica — login ok,
+// contagem de colaboradores/clientes"), usada pelo painel admin
+// (src/app/contas-admin/page.tsx). comConta(contaId, ...) por si só já
+// prova "login ok" — se a conta estiver inacessível (banco fora do ar,
+// credencial inválida etc.), a query abaixo lança e cai no catch, que
+// devolve ok:false em vez de derrubar a listagem inteira.
+async function saudeDaConta(contaId: string): Promise<{
+  ok: boolean;
+  colaboradores: number;
+  clientes: number;
+  erro?: string;
+}> {
+  try {
+    const [colaboradoresRows, clientesRows] = await comConta(contaId, () =>
+      Promise.all([
+        sql`SELECT COUNT(*)::int AS n FROM colaboradores WHERE status = 'ativo'`,
+        sql`SELECT COUNT(*)::int AS n FROM clients WHERE deleted_at IS NULL`,
+      ])
+    );
+    return {
+      ok: true,
+      colaboradores: Number(colaboradoresRows[0]?.n ?? 0),
+      clientes: Number(clientesRows[0]?.n ?? 0),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      colaboradores: 0,
+      clientes: 0,
+      erro: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function GET(request: Request) {
   const token = tokenDoHeader(request);
   if (!token || !verifyContasAdminToken(token)) return naoAutorizado();
 
   const contas = await listarContasAtivas();
-  return NextResponse.json({
-    contas: contas.map((c) => ({
+
+  // Sequencial, não Promise.all — mesmo motivo de paraCadaContaAtiva
+  // (contas-loop.ts): mantém a carga em cada banco previsível e a
+  // atribuição de erro inequívoca. Número de contas esperado aqui é
+  // pequeno (painel superadmin interno, não um loop de produção em cron),
+  // então latência total não é uma preocupação real.
+  const contasComSaude = [];
+  for (const c of contas) {
+    contasComSaude.push({
       id: c.id,
       slug: c.slug,
       nome: c.nome,
       ativo: c.ativo,
       eContaControladora: c.eContaControladora,
       createdAt: c.createdAt,
-    })),
-  });
+      saude: await saudeDaConta(c.id),
+    });
+  }
+
+  return NextResponse.json({ contas: contasComSaude });
 }
 
 // scrypt:salt:hash — mesmo esquema de auth-actions.ts/usuarios-actions.ts,

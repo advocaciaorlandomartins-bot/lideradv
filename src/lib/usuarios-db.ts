@@ -50,6 +50,14 @@ export async function getAllUsuarios(): Promise<Usuario[]> {
     FROM usuarios u
     LEFT JOIN tarefas_count  tc ON tc.responsavel    = u.login
     LEFT JOIN controles_count cc ON cc.responsavel_id = u.id
+    -- Usuário sintético de suporte (e_suporte=true, "entrar como" —
+    -- contas-admin/route.ts, Task 11/12) nunca aparece na própria lista de
+    -- Equipe/Usuários de um escritório: ele não é alguém da equipe real do
+    -- cliente, só existe pra emitir sessão de suporte. Coluna é
+    -- NOT NULL DEFAULT FALSE (migrations-lideradv.ts), então nunca é NULL
+    -- aqui — "= FALSE" simples já cobre todo caso, sem precisar de
+    -- IS NOT TRUE/IS DISTINCT FROM.
+    WHERE u.e_suporte = FALSE
     ORDER BY u.nome ASC
   `;
   return rows.map(mapRow);

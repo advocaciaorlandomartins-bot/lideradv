@@ -5,15 +5,17 @@ vi.mock("@/lib/contas-admin-auth", () => ({
 }));
 
 const criarContaMock = vi.fn();
-const listarContasAtivasMock = vi.fn();
+const listarTodasContasMock = vi.fn();
 const atualizarContaMock = vi.fn();
 const buscarContaPorSlugMock = vi.fn();
+const buscarContaPorIdMock = vi.fn();
 
 vi.mock("@/lib/contas-db", () => ({
   criarConta: criarContaMock,
-  listarContasAtivas: listarContasAtivasMock,
+  listarTodasContas: listarTodasContasMock,
   atualizarConta: atualizarContaMock,
   buscarContaPorSlug: buscarContaPorSlugMock,
+  buscarContaPorId: buscarContaPorIdMock,
 }));
 
 const criarBranchParaContaMock = vi.fn();
@@ -27,9 +29,30 @@ const sqlMock = vi.fn(
     ..._values: unknown[]
   ): Promise<Record<string, unknown>[]> => []
 );
+// comConta e comContaEmProvisionamento aqui replicam fielmente o
+// comportamento real de src/lib/db.ts, em vez de um passthrough puro
+// ((_id, fn) => fn()) — achado C1 da revisão final: foi exatamente esse
+// passthrough que deixou passar, sem nenhum teste pegar, a conta nova
+// (ativo=false por design, ver route.ts) estourando em
+// ContaInvalidaOuInativaError toda vez que o provisionamento chamava
+// comConta. comConta real checa `ativo`; comContaEmProvisionamento (achado
+// C1, única função nova em db.ts) checa só que a conta existe.
 vi.mock("@/lib/db", () => ({
   default: sqlMock,
-  comConta: (_id: string, fn: () => unknown) => fn(),
+  comConta: async (contaId: string, fn: () => unknown) => {
+    const conta = await buscarContaPorIdMock(contaId);
+    if (!conta || !conta.ativo) {
+      throw new Error("conta inválida ou inativa");
+    }
+    return fn();
+  },
+  comContaEmProvisionamento: async (contaId: string, fn: () => unknown) => {
+    const conta = await buscarContaPorIdMock(contaId);
+    if (!conta) {
+      throw new Error("conta não encontrada (provisionamento)");
+    }
+    return fn();
+  },
 }));
 
 const rodarMigrationsMock = vi.fn();
@@ -58,12 +81,29 @@ describe("POST /api/contas-admin", () => {
       databaseUrl: "postgresql://nova",
     });
     buscarContaPorSlugMock.mockResolvedValue(null);
+    // ativo:false — reflete o que criarConta() REALMENTE devolve pra uma
+    // conta recém-criada (route.ts passa `ativo: false` explícito, achado
+    // C1 da revisão final). buscarContaPorIdMock (usado pelo comConta/
+    // comContaEmProvisionamento mockados acima) também devolve ativo:false
+    // por padrão aqui — é essa conta, ainda não ativada, que
+    // comContaEmProvisionamento precisa aceitar (só checa existência) e
+    // que comConta precisa recusar (checa ativo).
     criarContaMock.mockResolvedValue({
       id: CONTA_ID,
       slug: "silva-advogados",
       nome: "Silva Advogados",
       databaseUrlEnc: "enc",
-      ativo: true,
+      ativo: false,
+      eContaControladora: false,
+      prevbotApiKeyHash: "hash",
+      createdAt: "2026-11-20T00:00:00.000Z",
+    });
+    buscarContaPorIdMock.mockResolvedValue({
+      id: CONTA_ID,
+      slug: "silva-advogados",
+      nome: "Silva Advogados",
+      databaseUrlEnc: "enc",
+      ativo: false,
       eContaControladora: false,
       prevbotApiKeyHash: "hash",
       createdAt: "2026-11-20T00:00:00.000Z",
@@ -119,13 +159,62 @@ describe("POST /api/contas-admin", () => {
       ativo: true,
     });
 
-    // os dois INSERTs em usuarios (admin da firma + usuário de suporte)
-    expect(sqlMock).toHaveBeenCalledTimes(2);
+    // Achado C1 da revisão final: a conta usada aqui (buscarContaPorIdMock,
+    // ver beforeEach) é ativo=false — a mesma situação real de toda conta
+    // em provisionamento. Sem comContaEmProvisionamento (e com o mock de
+    // comConta/comContaEmProvisionamento acima replicando fielmente a
+    // checagem real de ativo, em vez de um passthrough), rodarMigrations
+    // NUNCA seria chamado — a chamada lançaria antes disso. Esta asserção é
+    // a prova direta de que a migração roda de verdade durante o
+    // provisionamento.
+    expect(rodarMigrationsMock).toHaveBeenCalledTimes(1);
+
+    // os três INSERTs em usuarios/escritorio_config (admin da firma,
+    // usuário de suporte, achado I2) — todos dentro da mesma conta
+    // ativo=false, via comContaEmProvisionamento.
+    expect(sqlMock).toHaveBeenCalledTimes(3);
     const corpoChamadas = sqlMock.mock.calls.map((c) => c[0].join("?"));
     expect(corpoChamadas.some((s) => s.includes("Administrador(a)"))).toBe(
       true
     );
     expect(corpoChamadas.some((s) => s.includes("e_suporte"))).toBe(true);
+    // Achado I2 da revisão final: linha inicial de escritorio_config —
+    // sem ela, getEscritorioConfig() cairia no fallback hardcoded "Advocacia
+    // Orlando Martins" pro nome da firma nova.
+    expect(corpoChamadas.some((s) => s.includes("escritorio_config"))).toBe(
+      true
+    );
+
+    // Achado C2 da revisão final: o usuário sintético de suporte precisa
+    // nascer ativo=true (ver session.test.ts pra prova, via a checagem
+    // REAL de getSession(), de que ativo=false faria "entrar como" cair
+    // logo na primeira chamada de getSession() depois do createSession).
+    // Checa o literal de verdade usado no INSERT, não um valor assumido.
+    const chamadaSuporte = corpoChamadas.find((s) => s.includes("e_suporte"));
+    expect(chamadaSuporte).toMatch(/,\s*true,\s*true\)/);
+  });
+
+  // Achado C1 da revisão final do branch inteiro, isolado num teste próprio
+  // (além da asserção já incluída no teste de "caminho de sucesso" acima):
+  // prova, de forma direta e nomeada, que o provisionamento de uma conta
+  // nova — que É ativo=false o tempo todo até o atualizarConta final —
+  // efetivamente executa rodarMigrations. Contra o route.ts de ANTES deste
+  // fix (que chamava comConta, não comContaEmProvisionamento, pras duas
+  // chamadas dentro do try), este teste falha: comConta (mockado acima
+  // pra replicar fielmente a checagem real de `ativo`) lançaria antes de
+  // rodarMigrationsMock ser chamado nenhuma vez.
+  it("C1: a conta provisionada é ativo=false o tempo todo, e rodarMigrations MESMO ASSIM é executado (via comContaEmProvisionamento, nunca comConta)", async () => {
+    rodarMigrationsMock.mockResolvedValue([
+      { name: "crm_leads.contrato_id", ok: true },
+    ]);
+
+    const { POST } = await import("./route");
+    const res = await POST(
+      postRequest({ slug: "silva-advogados", nome: "Silva Advogados" })
+    );
+
+    expect(rodarMigrationsMock).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(201);
   });
 
   it("falha parcial (migration quebra): conta fica ativo=false, nunca chega a criar usuário nem a reativar", async () => {
@@ -223,6 +312,20 @@ describe("POST /api/contas-admin", () => {
 describe("GET /api/contas-admin", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // saudeDaConta (route.ts) chama comConta(contaId, ...) — o mock de
+    // comConta acima (fiel ao real) checa `ativo` via buscarContaPorIdMock;
+    // aqui a conta já é ativa (cenário normal de GET, diferente do
+    // provisionamento testado no describe acima).
+    buscarContaPorIdMock.mockResolvedValue({
+      id: CONTA_ID,
+      slug: "silva-advogados",
+      nome: "Silva Advogados",
+      databaseUrlEnc: "enc",
+      ativo: true,
+      eContaControladora: false,
+      prevbotApiKeyHash: "hash",
+      createdAt: "2026-11-20T00:00:00.000Z",
+    });
   });
 
   it("rejeita sem token", async () => {
@@ -232,7 +335,7 @@ describe("GET /api/contas-admin", () => {
   });
 
   it("lista contas ativas sem expor database_url_enc/prevbot_api_key_hash", async () => {
-    listarContasAtivasMock.mockResolvedValue([
+    listarTodasContasMock.mockResolvedValue([
       {
         id: CONTA_ID,
         slug: "silva-advogados",
@@ -261,7 +364,7 @@ describe("GET /api/contas-admin", () => {
   });
 
   it("inclui saúde básica (colaboradores/clientes) por conta, sem derrubar a listagem se uma conta falhar", async () => {
-    listarContasAtivasMock.mockResolvedValue([
+    listarTodasContasMock.mockResolvedValue([
       {
         id: CONTA_ID,
         slug: "silva-advogados",
@@ -294,7 +397,7 @@ describe("GET /api/contas-admin", () => {
   });
 
   it("marca saude.ok=false (sem derrubar a resposta) se a conta estiver inacessível", async () => {
-    listarContasAtivasMock.mockResolvedValue([
+    listarTodasContasMock.mockResolvedValue([
       {
         id: CONTA_ID,
         slug: "silva-advogados",

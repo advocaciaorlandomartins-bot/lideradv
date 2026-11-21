@@ -239,6 +239,21 @@ function Painel({ token, onSair }: { token: string; onSair: () => void }) {
       alert(json?.error ?? "Falha ao entrar como suporte nessa conta.");
       return;
     }
+    // Achado I3 da revisão final: limpa o token de superadmin do
+    // sessionStorage ANTES de navegar pro dashboard impersonado, nesta
+    // mesma aba. Sem isso, o token que autoriza provisionar/desativar
+    // QUALQUER escritório ficava legível em sessionStorage durante toda a
+    // sessão impersonada seguinte — um XSS armazenado em QUALQUER conteúdo
+    // controlado pelo locatário (ex: um campo de texto renderizado sem
+    // escapar) conseguiria ler esse token, não só dados daquela conta.
+    // Não precisa de "onSair" aqui (que também navegaria) — é só limpar o
+    // storage; a navegação abaixo troca a aba inteira de qualquer forma.
+    try {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {
+      // sessionStorage indisponível (navegação privada etc.) — mesmo
+      // padrão de salvarToken/lerTokenSalvo acima.
+    }
     // Navegação completa (não client-side) de propósito: o Set-Cookie da
     // resposta acima (createSession, dentro da rota entrar-como) já
     // autenticou esta aba como o usuário de suporte — um full reload
@@ -347,7 +362,7 @@ function Painel({ token, onSair }: { token: string; onSair: () => void }) {
                     colSpan={6}
                     className="px-4 py-6 text-center text-[#5A6B91]"
                   >
-                    Nenhuma conta ativa.
+                    Nenhuma conta cadastrada.
                   </td>
                 </tr>
               )}

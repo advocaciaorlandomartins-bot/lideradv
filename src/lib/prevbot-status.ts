@@ -1,5 +1,26 @@
 import "server-only";
-import sql from "./db";
+import sql, { contaIdAtual } from "./db";
+import { buscarContaControladora } from "./contas-db";
+
+// Achado C3 da revisão final do branch inteiro — mesmo raciocínio e mesmo
+// fix interino de prevbot-outbound.ts: PREVBOT_WEBHOOK_URL/KEY abaixo são
+// globais do processo, então sem este guard uma segunda conta rodando seu
+// próprio cron (alertas-colaborador) consultaria o status de conversa de
+// telefones no tenant PrevBot do Orlando, usando leads que são dela mas
+// contra o tenant errado. Fail-closed: só a conta controladora de fato
+// consulta; qualquer outra conta recebe lista vazia (sem alerta nenhum),
+// nunca um resultado cruzado de tenant.
+async function contaAutorizadaParaConsultaExterna(): Promise<boolean> {
+  try {
+    const [contaId, controladora] = await Promise.all([
+      contaIdAtual(),
+      buscarContaControladora(),
+    ]);
+    return !!controladora && contaId === controladora.id;
+  } catch {
+    return false;
+  }
+}
 
 export interface ClienteAguardandoResposta {
   clienteNome: string;
@@ -22,6 +43,13 @@ export async function getClientesAguardandoResposta(
   diasMinimo = 3,
   limiteLeads = 25
 ): Promise<ClienteAguardandoResposta[]> {
+  if (!(await contaAutorizadaParaConsultaExterna())) {
+    console.log(
+      "[prevbot] getClientesAguardandoResposta: integração não configurada pra esta conta."
+    );
+    return [];
+  }
+
   const key = process.env.PREVBOT_WEBHOOK_KEY ?? process.env.PREVBOT_API_KEY;
   const base = (process.env.PREVBOT_WEBHOOK_URL ?? "").trim();
   if (!key || !base) return [];

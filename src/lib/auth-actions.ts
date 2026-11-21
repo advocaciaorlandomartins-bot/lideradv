@@ -102,7 +102,7 @@ export async function loginAction(
     }
 
     const rows = await sql`
-      SELECT id::text, login, nome, categoria, senha_hash, ativo, validade, permissoes
+      SELECT id::text, login, nome, categoria, senha_hash, ativo, validade, permissoes, e_suporte
       FROM usuarios
       WHERE login = ${login}
       LIMIT 1
@@ -114,6 +114,24 @@ export async function loginAction(
       await registrarLoginFalho(login, ip);
       return { error: "Login ou senha incorretos." };
     }
+
+    // Achado C2 da revisão final do branch inteiro: o usuário sintético de
+    // suporte (e_suporte=true, criado em route.ts/criarUsuariosIniciais)
+    // agora nasce ativo=true — necessário pra "entrar como" (Task 12) emitir
+    // uma sessão que a checagem real de getSession() (session.ts) aceite.
+    // Sem este bloco, ativo=true bastaria pra esse usuário logar pela tela
+    // normal se alguém algum dia adivinhasse a senha aleatória de 32 bytes
+    // (nunca devolvida nem guardada em texto puro — ver hashSenhaAleatoria
+    // em route.ts). Esta checagem é INDEPENDENTE dessa senha ser
+    // inadivinhável, não um substituto dela: defesa em profundidade, mesmo
+    // padrão já usado no resto deste arquivo. Roda ANTES da checagem de
+    // ativo/validade/senha — bloqueia incondicionalmente, não só quando a
+    // senha estaria certa.
+    if (user.e_suporte) {
+      await registrarLoginFalho(login, ip);
+      return { error: "Login ou senha incorretos." };
+    }
+
     if (!user.ativo)
       return { error: "Usuário inativo. Contate o administrador." };
 

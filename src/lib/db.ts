@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { cache } from "react";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { cookies, headers } from "next/headers";
 import { buscarContaPorId, type Conta } from "./contas-db";
@@ -59,6 +60,20 @@ function clienteParaConta(conta: Conta): Cliente {
 // confiáveis durante toda a requisição.
 const contaOverride = new AsyncLocalStorage<{ contaId: string }>();
 
+// cache() do React (mesmo mecanismo de getSession(), em session.ts):
+// deduplica chamadas idênticas DENTRO da mesma requisição — diferente de
+// clientesPorConta acima (cache por PROCESSO, intencional e documentado),
+// esta memoização é isolada por requisição, então nunca serve o resultado
+// de uma requisição pra outra. Sem isso, toda chamada a sql()/sql.query()
+// nos caminhos de cookie/bearer pagava sua PRÓPRIA ida-e-volta ao banco de
+// controle (buscarContaPorId) — uma página com 5 queries pagava 5 vezes a
+// mesma busca pela mesma conta. Aplicado só aqui, nos dois pontos que
+// resolverContaAtual já buscava fresh a cada chamada — não no restante do
+// arquivo (comConta/comContaEmProvisionamento continuam chamando
+// buscarContaPorId direto, de propósito: são usados fora de uma árvore de
+// requisição do Next, onde cache() não teria como dedupe nenhum).
+const buscarContaPorIdCacheada = cache(buscarContaPorId);
+
 export async function comConta<T>(
   contaId: string,
   fn: () => Promise<T>
@@ -73,6 +88,36 @@ export async function comConta<T>(
   const conta = await buscarContaPorId(contaId);
   if (!conta || !conta.ativo) {
     throw new ContaInvalidaOuInativaError(ERRO_SEM_CONTA);
+  }
+  return contaOverride.run({ contaId: conta.id }, fn);
+}
+
+// Variante ESTREITA de comConta pra EXATAMENTE UM caller: POST
+// /api/contas-admin (route.ts), no provisionamento de uma conta nova.
+// Checa só que a conta EXISTE (buscarContaPorId não-null) — nunca checa
+// `ativo`, porque a conta sendo provisionada é legitimamente ativo=false
+// durante toda essa janela (ver comentário no topo de route.ts: a linha só
+// vira ativo=true depois que migrations + usuários iniciais já rodaram
+// com sucesso). Acerta a mesma AsyncLocalStorage (contaOverride) que
+// comConta usa, então sql()/sql.query() dentro de fn() funcionam
+// idênticos.
+//
+// NUNCA importar isto em nenhum outro lugar do projeto além de
+// src/app/api/contas-admin/route.ts — comConta acima é o invariante de
+// segurança usado por TODO o resto do sistema (toda sessão, todo cron,
+// todo webhook) e esta função não pode servir de atalho pra nenhum deles.
+// Se outro caller algum dia "precisar" disto, é sinal de que esse caller
+// está contornando a checagem de ativo por engano, não um caso de uso
+// legítimo novo.
+export async function comContaEmProvisionamento<T>(
+  contaId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const conta = await buscarContaPorId(contaId);
+  if (!conta) {
+    throw new Error(
+      `[db] comContaEmProvisionamento: conta ${contaId} não encontrada.`
+    );
   }
   return contaOverride.run({ contaId: conta.id }, fn);
 }
@@ -107,7 +152,7 @@ async function resolverContaAtual(): Promise<Resolucao> {
       // Assinatura de cookie válida identifica uma conta — dali em diante
       // o resultado é essa conta (se ativa) ou um erro; nunca cai, por
       // baixo do pano, pro caminho de bearer token.
-      const conta = await buscarContaPorId(payload.contaId);
+      const conta = await buscarContaPorIdCacheada(payload.contaId);
       if (!conta || !conta.ativo)
         throw new ContaInvalidaOuInativaError(ERRO_SEM_CONTA);
       return { contaId: conta.id, conta };
@@ -123,7 +168,7 @@ async function resolverContaAtual(): Promise<Resolucao> {
     // existir, sem precisar tocar neste arquivo de novo.
     const payload = jwtVerify(auth.slice(7)) as { contaId?: string } | null;
     if (payload?.contaId) {
-      const conta = await buscarContaPorId(payload.contaId);
+      const conta = await buscarContaPorIdCacheada(payload.contaId);
       if (!conta || !conta.ativo)
         throw new ContaInvalidaOuInativaError(ERRO_SEM_CONTA);
       return { contaId: conta.id, conta };

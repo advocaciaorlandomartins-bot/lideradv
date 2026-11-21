@@ -1,6 +1,36 @@
-import sql from "./db";
+import sql, { contaIdAtual } from "./db";
+import { buscarContaControladora } from "./contas-db";
 
 const PREVBOT_WEBHOOK_URL = process.env.PREVBOT_WEBHOOK_URL ?? "";
+
+// Achado C3 da revisão final do branch inteiro: PREVBOT_WEBHOOK_URL/KEY
+// acima são lidas do env GLOBAL do processo, sem resolução por conta
+// nenhuma — o design original desta integração só escopou autenticação de
+// ENTRADA (inbound, Task 6), nunca cobriu as chamadas de SAÍDA por conta.
+// Assim que uma segunda conta locatária rodar seu próprio cron (lembretes,
+// alertas-colaborador — Task 7), os dados REAIS dela (nome/telefone/
+// processo de clientes de OUTRO escritório) sairiam pelo número de
+// WhatsApp/tenant do PrevBot do próprio Orlando, porque é esse o único
+// configurado nessas variáveis.
+//
+// Fix interino, fail-closed (uma config de saída de verdade por conta é
+// trabalho de produto novo, fora de escopo deste plano): só a conta
+// CONTROLADORA pode de fato disparar um envio externo daqui. Qualquer
+// outra conta vira um no-op logado — nunca um envio real pro tenant
+// errado. Em caso de falha ao resolver a conta atual (não deveria
+// acontecer num cron/webhook que já entrou via comConta), também nega —
+// sem conta confirmada como controladora, a postura segura é não enviar.
+async function contaAutorizadaParaEnvioExterno(): Promise<boolean> {
+  try {
+    const [contaId, controladora] = await Promise.all([
+      contaIdAtual(),
+      buscarContaControladora(),
+    ]);
+    return !!controladora && contaId === controladora.id;
+  } catch {
+    return false;
+  }
+}
 
 // Resolve o token {{saudacao}} na hora REAL do envio (não quando a
 // mensagem foi gerada/agendada) — um lembrete de honorário gerado às 15h
@@ -124,6 +154,13 @@ export async function enviarMensagemDireta(opts: {
   telefone: string;
   mensagem: string;
 }): Promise<{ ok: boolean; error?: string }> {
+  if (!(await contaAutorizadaParaEnvioExterno())) {
+    console.log(
+      "[prevbot] enviarMensagemDireta: integração não configurada pra esta conta."
+    );
+    return { ok: false, error: "integração não configurada pra esta conta" };
+  }
+
   const key = process.env.PREVBOT_WEBHOOK_KEY ?? process.env.PREVBOT_API_KEY;
   if (!key) return { ok: false, error: "PREVBOT_API_KEY não configurada" };
 
@@ -158,6 +195,13 @@ export async function notificarPausaAutomaticaPrevBot(opts: {
   telefone: string;
   pausada: boolean;
 }): Promise<{ ok: boolean; error?: string }> {
+  if (!(await contaAutorizadaParaEnvioExterno())) {
+    console.log(
+      "[prevbot] notificarPausaAutomaticaPrevBot: integração não configurada pra esta conta."
+    );
+    return { ok: false, error: "integração não configurada pra esta conta" };
+  }
+
   const key = process.env.PREVBOT_WEBHOOK_KEY ?? process.env.PREVBOT_API_KEY;
   if (!key) return { ok: false, error: "PREVBOT_API_KEY não configurada" };
 
@@ -200,6 +244,13 @@ export async function notificarPrevBot(opts: {
   clientId?: string | null;
   dados?: Record<string, unknown>;
 }): Promise<void> {
+  if (!(await contaAutorizadaParaEnvioExterno())) {
+    console.log(
+      `[prevbot] notificarPrevBot('${opts.evento}'): integração não configurada pra esta conta.`
+    );
+    return;
+  }
+
   const webhookKey =
     process.env.PREVBOT_WEBHOOK_KEY ?? process.env.PREVBOT_API_KEY;
   if (!webhookKey) return;

@@ -5,6 +5,7 @@ import {
   renderMensagem,
 } from "@/config/mensagens";
 import { getMensagensConfig } from "@/lib/mensagens-config-db";
+import { getEscritorioConfig } from "@/lib/escritorio-db";
 
 // Nome real do escritório, usado como fallback em {{escritorio}} quando o
 // chamador não passa opts.escritorio (a maioria dos fluxos de perícia/INSS
@@ -12,15 +13,22 @@ import { getMensagensConfig } from "@/lib/mensagens-config-db";
 // porque nenhum template dizia "do {{escritorio}}" com artigo próprio na
 // frente — depois que os templates passaram a dizer "do escritório
 // {{escritorio}}" (2026-11-10), esse fallback virava "do escritório nosso
-// escritório", visivelmente duplicado. Busca uma vez e cacheia em memória —
-// nome do escritório não muda no meio de uma execução serverless.
-let _nomeEscritorioCache: string | null = null;
+// escritório", visivelmente duplicado.
+//
+// Achado C4 da revisão final do branch inteiro: isto antes guardava o nome
+// num `let` de módulo (_nomeEscritorioCache), cacheado pro processo inteiro
+// — sem chave de conta nenhuma. Sob o loop de cron da Task 7 (que processa
+// toda conta ativa no MESMO processo, em ordem fixa), a mensagem de uma
+// conta B citava o nome do escritório da conta A (quem rodou primeiro no
+// loop), de forma determinística, não uma corrida rara. Mesma classe de
+// bug que o unstable_cache de getEscritorioConfig já corrigiu (Task 4) —
+// só que como variável simples, não unstable_cache, aquela varredura não
+// pegou esta. Fix: não cachear nada aqui — delega pra getEscritorioConfig()
+// (escritorio-db.ts), que já é cacheada corretamente por conta
+// (unstable_cache com contaId como argumento/chave).
 export async function nomeEscritorioFallback(): Promise<string> {
-  if (_nomeEscritorioCache) return _nomeEscritorioCache;
-  const rows = await sql`SELECT nome FROM escritorio_config LIMIT 1`;
-  const nome = (rows[0]?.nome as string | undefined)?.trim();
-  _nomeEscritorioCache = nome || "nosso escritório";
-  return _nomeEscritorioCache;
+  const config = await getEscritorioConfig();
+  return config.nome?.trim() || "nosso escritório";
 }
 
 // ── Tipos ─────────────────────────────────────────────────────

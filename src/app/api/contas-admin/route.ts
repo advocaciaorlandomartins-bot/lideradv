@@ -1,5 +1,8 @@
 /**
- * GET  /api/contas-admin — lista as contas (escritórios) ativas.
+ * GET  /api/contas-admin — lista TODAS as contas (escritórios), ativas e
+ *      inativas (achado I5 da revisão final: sem isso, uma conta que falhou
+ *      o provisionamento fica invisível, sem jeito de inspecionar o que
+ *      aconteceu — a listagem já devolve o campo `ativo` de cada uma).
  * POST /api/contas-admin — provisiona uma conta nova de ponta a ponta.
  *
  * Ambas exigem Authorization: Bearer <token do /api/contas-admin/login>.
@@ -13,10 +16,12 @@
  *      true; sem passar `ativo: false` no próprio INSERT, haveria uma
  *      janela até um atualizarConta(...) separado fechar ela depois).
  *   4. roda as migrations (rodarMigrations, Task 7) dentro de
- *      comConta(novaConta.id, ...) — só nessa conta nova, não no loop
- *      global de /api/db/migrate.
- *   5. cria o usuário Administrador(a) da firma e o usuário sintético de
- *      suporte (e_suporte=true, design doc "entrar como").
+ *      comContaEmProvisionamento(novaConta.id, ...) — variante de comConta
+ *      que não exige ativo=true (achado C1 da revisão final; ver db.ts) —
+ *      só nessa conta nova, não no loop global de /api/db/migrate.
+ *   5. cria o usuário Administrador(a) da firma, o usuário sintético de
+ *      suporte (e_suporte=true, ativo=true, design doc "entrar como") e a
+ *      linha inicial de escritorio_config (achado I2).
  *   6. só então volta ativo=true.
  *
  * Qualquer falha entre os passos 3 e 6 deixa a conta com ativo=false (nunca
@@ -33,12 +38,12 @@ import { NextResponse } from "next/server";
 import { verifyContasAdminToken } from "@/lib/contas-admin-auth";
 import {
   criarConta,
-  listarContasAtivas,
+  listarTodasContas,
   atualizarConta,
   buscarContaPorSlug,
 } from "@/lib/contas-db";
 import { criarBranchParaConta } from "@/lib/neon-provisionamento";
-import sql, { comConta } from "@/lib/db";
+import sql, { comConta, comContaEmProvisionamento } from "@/lib/db";
 import { rodarMigrations } from "@/lib/migrations-lideradv";
 import { hashApiKey } from "@/lib/contas-crypto";
 
@@ -93,7 +98,13 @@ export async function GET(request: Request) {
   const token = tokenDoHeader(request);
   if (!token || !verifyContasAdminToken(token)) return naoAutorizado();
 
-  const contas = await listarContasAtivas();
+  // I5 (achado da revisão final, parcial): lista TODAS as contas, não só
+  // as ativas — senão uma conta que falhou o provisionamento (ativo=false)
+  // fica invisível no painel admin, sem jeito nenhum de inspecionar o que
+  // aconteceu (a outra metade do achado — recusar PATCH {ativo:true} numa
+  // conta incompletamente provisionada — está fora de escopo aqui, ver
+  // task-14-brief.md).
+  const contas = await listarTodasContas();
 
   // Sequencial, não Promise.all — mesmo motivo de paraCadaContaAtiva
   // (contas-loop.ts): mantém a carga em cada banco previsível e a
@@ -127,20 +138,38 @@ function hashSenha(senha: string): string {
 
 // Hash de um segredo aleatório que nunca é devolvido nem guardado em lugar
 // nenhum — usado só pro usuário sintético de suporte, que nunca deve logar
-// pela tela normal (loginAction rejeita ativo=false de qualquer forma, mas
-// mesmo que esse usuário virasse ativo=true algum dia, a senha seria
-// inadivinhável).
+// pela tela normal. Esse usuário nasce ativo=true (achado C2 da revisão
+// final — ver criarUsuariosIniciais), então login normal por senha fica
+// bloqueado por DUAS camadas independentes: loginAction rejeita
+// explicitamente qualquer usuário com e_suporte=true, e mesmo sem essa
+// checagem a senha em si seria inadivinhável.
 function hashSenhaAleatoria(): string {
   return hashSenha(crypto.randomBytes(32).toString("hex"));
 }
 
 /**
  * Cria o usuário Administrador(a) da firma (login = slug, senha temporária
- * devolvida em texto puro só na resposta deste POST) e o usuário sintético
- * de suporte (e_suporte=true, ativo=false — só alcançável via "entrar como",
- * Task 12, que emite sessão direto com createSession, nunca pela tela de
- * login normal). Chamada de dentro de comConta(novaConta.id, ...) — usa o
- * `sql` ambiente, igual a rodarMigrations e ao restante do projeto.
+ * devolvida em texto puro só na resposta deste POST), o usuário sintético
+ * de suporte (e_suporte=true — só alcançável via "entrar como", Task 12,
+ * que emite sessão direto com createSession, nunca pela tela de login
+ * normal) e a linha inicial de escritorio_config (achado I2 da revisão
+ * final: sem isso, getEscritorioConfig() cai no fallback hardcoded "Advocacia
+ * Orlando Martins" pro nome de uma firma nova, e a ferramenta
+ * atualizar_escritorio da Íris faz um UPDATE que não acerta linha nenhuma —
+ * reporta sucesso sem mudar nada). Chamada de dentro de
+ * comContaEmProvisionamento(novaConta.id, ...) — usa o `sql` ambiente,
+ * igual a rodarMigrations e ao restante do projeto.
+ *
+ * O usuário de suporte nasce ativo=true (achado C2 da revisão final): a
+ * sessão emitida por "entrar como" (createSession) precisa passar pela
+ * checagem real de getSession() (session.ts), que rejeita ativo=false
+ * incondicionalmente — com ativo=false, a PRIMEIRA chamada a getSession()
+ * depois de "entrar como" (o próprio layout de /dashboard) já devolvia
+ * sessão nula, tratando o suporte como deslogado. A senha continua um
+ * segredo aleatório de 32 bytes, nunca devolvido nem guardado em texto
+ * puro — login normal por senha fica bloqueado por uma checagem
+ * INDEPENDENTE e explícita em loginAction (e_suporte=true), não por
+ * ativo=false nem só pela senha ser inadivinhável (defesa em profundidade).
  */
 async function criarUsuariosIniciais(
   nomeFirma: string,
@@ -155,7 +184,17 @@ async function criarUsuariosIniciais(
 
   await sql`
     INSERT INTO usuarios (login, nome, senha_hash, categoria, ativo, e_suporte)
-    VALUES ('suporte-lideradv', 'Suporte LiderAdv', ${hashSenhaAleatoria()}, 'Administrador(a)', false, true)
+    VALUES ('suporte-lideradv', 'Suporte LiderAdv', ${hashSenhaAleatoria()}, 'Administrador(a)', true, true)
+  `;
+
+  // I2: a tabela já existe (vem do branch molde, "schema migrado, zero
+  // dados"), mas sem linha nenhuma — getEscritorioConfig() só preenche o
+  // fallback hardcoded quando a tabela está vazia. nome é a única coluna
+  // NOT NULL sem valor específico pra esta firma; o resto fica nos
+  // defaults de coluna (ver scripts/migrate-config.ts e as migrations que
+  // adicionaram colunas depois), ajustáveis depois em Configurações.
+  await sql`
+    INSERT INTO escritorio_config (nome) VALUES (${nomeFirma})
   `;
 
   return { senhaTemporaria };
@@ -250,7 +289,17 @@ export async function POST(request: Request) {
   // nunca deixa a conta alcançável por login (ver comentário no topo do
   // arquivo).
   try {
-    const resultadosMigracao = await comConta(novaConta.id, rodarMigrations);
+    // comContaEmProvisionamento, NUNCA comConta, pras duas chamadas abaixo
+    // (achado C1 da revisão final): a conta nasceu ativo=false acima, de
+    // propósito (ver comentário no topo do arquivo) — comConta lançaria
+    // ContaInvalidaOuInativaError incondicionalmente pra qualquer conta
+    // ativo=false, derrubando TODO provisionamento, sempre, nesse ponto.
+    // comContaEmProvisionamento (db.ts) checa só que a conta existe, não
+    // `ativo` — único caller autorizado a usá-la neste projeto.
+    const resultadosMigracao = await comContaEmProvisionamento(
+      novaConta.id,
+      rodarMigrations
+    );
     const falhas = resultadosMigracao.filter((m) => !m.ok);
     if (falhas.length > 0) {
       throw new Error(
@@ -258,8 +307,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const { senhaTemporaria } = await comConta(novaConta.id, () =>
-      criarUsuariosIniciais(nome, slug)
+    const { senhaTemporaria } = await comContaEmProvisionamento(
+      novaConta.id,
+      () => criarUsuariosIniciais(nome, slug)
     );
 
     await atualizarConta(novaConta.id, { ativo: true });

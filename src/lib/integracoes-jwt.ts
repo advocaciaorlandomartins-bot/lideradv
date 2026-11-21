@@ -63,5 +63,14 @@ export function getIntegracoesAuth(
 ): IntegracoesTokenPayload | null {
   const auth = req.headers.get("authorization") ?? "";
   if (!auth.startsWith("Bearer ")) return null;
-  return jwtVerify(auth.slice(7));
+  const payload = jwtVerify(auth.slice(7));
+  // Achado I1 da revisão final: um token emitido ANTES deste branch
+  // (multi-conta) não tem `contaId` nenhum — sem esta checagem, o payload
+  // "válido mas incompleto" passava pro caller, que rodava até o primeiro
+  // `sql` cair num erro genérico de "nenhuma conta resolvida" (500 não
+  // tratado) em vez do 401 limpo que o caller já sabe devolver pra
+  // `getIntegracoesAuth` retornando null. Tratar como token inválido faz o
+  // PrevBot reautenticar pelo caminho normal, em vez de um 500 opaco.
+  if (!payload?.contaId) return null;
+  return payload;
 }

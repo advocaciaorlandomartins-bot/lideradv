@@ -99,6 +99,21 @@ export async function listarContasAtivas(): Promise<Conta[]> {
   return rows.map(mapRow);
 }
 
+// I5 (achado da revisão final, parcial): listarContasAtivas sozinha deixa
+// uma conta que falhou o provisionamento (ativo=false, ver route.ts)
+// invisível no painel admin, sem jeito nenhum de inspecionar o que
+// aconteceu. Mesmo SELECT_COLUMNS/ORDER BY de listarContasAtivas, só sem
+// o filtro `WHERE ativo` — o painel (GET /api/contas-admin) decide o que
+// fazer com `ativo=false` na própria listagem, não aqui.
+export async function listarTodasContas(): Promise<Conta[]> {
+  const rows = await sql`
+    SELECT ${sql.unsafe(SELECT_COLUMNS)}
+    FROM contas
+    ORDER BY nome
+  `;
+  return rows.map(mapRow);
+}
+
 export async function criarConta(dados: {
   slug: string;
   nome: string;

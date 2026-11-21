@@ -1026,3 +1026,20 @@ Fix: apply the identical fail-closed guard already used for C3 — resolve `cont
 git add src/lib/tramitasign.ts
 git commit -m "fix: tramitasign.ts tambem fica fixo na conta controladora"
 ```
+
+- [ ] **Step 8 (added during the fix-wave's own re-review — the re-reviewer found 2 more Critical-class leaks in a sibling file, plus 1 real regression the C2 fix itself introduced): close `tramitasign-sync.ts` and the admin-count regression.**
+
+**8a — `sincronizarTramitaSign`'s scraping fallback (Critical, same class as C3, confirmed by the controller reading the code directly):** once `tramitaBuscarPublicacoesAPI` is guarded (Step 6/7) and returns `[]` for a non-controlling conta, `tramitasign-sync.ts:344-354` reads that as "API found nothing, try scraping as a double-check" and falls back to a web-scraping login using the GLOBAL `TRAMITASIGN_LOGIN_EMAIL`/`PASSWORD` (Orlando's own TramitaSign login) — then inserts whatever publications that scrape finds (Orlando's own OAB's real publications: case numbers, parties, full text) into the OTHER conta's database via `inserirPublicacoes`, mislabeled as if they belonged to that firm. This is worse than a one-way leak — it actively contaminates a rented firm's own case data with Orlando's unrelated real cases, the instant their `publicacoes` cron runs. Fix: apply the same `contaIdAtual()` + `buscarContaControladora()` guard used everywhere else in this fix wave to `sincronizarTramitaSign` itself, skipping the ENTIRE function (both the API attempt and the scraping fallback) for a non-controlling conta, not just the inner API call.
+
+**8b — `adicionarOabTramitaSign` (Critical, same class):** called from `publicacoes-actions.ts` inside `after()`, logs into Orlando's own TramitaSign account and registers the CALLING FIRM's lawyer OAB/name there — meaning a rented firm's own lawyer identity gets registered inside Orlando's third-party account. Fix: same guard, skip entirely for a non-controlling conta.
+
+Leave `tramitaSignAtivo()`/`tramitaSyncAtivo()` unguarded (confirmed correct — sync env-var checks, no outbound call, no conta-specific data involved).
+
+**8c — Important, a real regression introduced by C2's own fix (making the support user `ativo:true` instead of `ativo:false`):** the support user is now `categoria: 'Administrador(a)', ativo: true`, so it's counted by every "don't let the last active admin be removed" guard that filters on `ativo`/`categoria` alone, without also excluding `e_suporte`. Most serious: `src/lib/usuarios-actions.ts` lines ~161 and ~255 — a firm with exactly one real admin plus its own synthetic support user now shows a count of 2, silently defeating the "can't demote/delete the only admin" safety check and letting someone with `usuarios:editar`/`usuarios:excluir` permission (not necessarily an admin themselves) strip the firm's only real admin, leaving the firm with no one who can log in as an admin. Also cosmetic-but-real: the support user now shows up in `controles-db.ts` (assignable-responsible dropdown), `gerenciador-db.ts` (Equipe list), and `audit-db.ts` (presence list). Fix: add `AND e_suporte = FALSE` (or the equivalent `IS NOT TRUE` guard already used in `usuarios-db.ts`'s `getAllUsuarios`) to all 5 of these queries — the two count-guards in `usuarios-actions.ts` matter most, the other 3 are display-only but should match for consistency.
+
+- [ ] **Step 9: Run the full suite (must still pass), `tsc --noEmit` clean**, then commit:
+
+```bash
+git add src/lib/tramitasign-sync.ts src/lib/usuarios-actions.ts src/lib/controles-db.ts src/lib/gerenciador-db.ts src/lib/audit-db.ts
+git commit -m "fix: tramitasign-sync tambem fica fixo na controladora, exclui suporte das contagens de admin"
+```

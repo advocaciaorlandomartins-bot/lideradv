@@ -1013,3 +1013,16 @@ Fix: replace the single cached string with a `Map<string, string>` keyed by `con
 git add src/lib/db.ts src/app/api/contas-admin/route.ts src/app/api/contas-admin/route.test.ts src/lib/session.ts src/lib/auth-actions.ts src/lib/prevbot-outbound.ts src/lib/prevbot-status.ts src/lib/lembretes.ts src/lib/integracoes-jwt.ts src/app/contas-admin/page.tsx src/lib/contas-db.ts
 git commit -m "fix: achados Critical e Important da revisão final do branch inteiro"
 ```
+
+- [ ] **Step 6 (added mid-task — the implementer self-flagged a third real instance of C3's exact bug class, outside the original file list, correctly declined to fix without asking): widen C3's fail-closed guard to `src/lib/tramitasign.ts`.**
+
+Confirmed by the controller directly: `tramitasign.ts` reads `TRAMITASIGN_API_KEY`/`TRAMITASIGN_BASE_URL` from `process.env` globally (lines ~32, 47, 56, 68), the identical unscoped pattern C3 already fixed in `prevbot-outbound.ts`/`prevbot-status.ts` — except this one is called from `assinaturas-actions.ts`, a user-initiated Server Action (someone clicking "assinar contrato" in the dashboard), not a cron loop. Once a second real conta exists, that firm's client signature envelope would be created inside Orlando's own TramitaSign account — same leak class as C3, just a different trigger.
+
+Fix: apply the identical fail-closed guard already used for C3 — resolve `contaIdAtual()` at the top of `tramitasign.ts`'s exported functions, return/throw a clear "integração não configurada pra esta conta" result instead of calling the real TramitaSign API, unless the resolved conta is the controlling one (`buscarContaControladora()`). Since this is called from an authenticated Server Action, `contaIdAtual()` resolves via the existing cookie path with no new wiring needed.
+
+- [ ] **Step 7: Run the full suite again (must still pass), `tsc --noEmit` clean**, then commit:
+
+```bash
+git add src/lib/tramitasign.ts
+git commit -m "fix: tramitasign.ts tambem fica fixo na conta controladora"
+```

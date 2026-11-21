@@ -99,6 +99,35 @@ describe("db — resolução de conta", () => {
     ).rejects.toThrow();
   });
 
+  // Achado C1 da revisão final: comContaEmProvisionamento é a variante
+  // estreita de comConta pra provisionamento (route.ts) — testada aqui
+  // direto contra a função REAL (não mockada), confirmando o contrato
+  // exato que o fix exige: roda fn() pra uma conta que EXISTE, mesmo
+  // ativo=false (diferente de comConta, testado acima), e lança se a
+  // conta nem existir.
+  it("comContaEmProvisionamento RODA fn() pra uma conta ativo=false, desde que ela exista", async () => {
+    const { comContaEmProvisionamento, contaIdAtual } = await import("./db");
+    vi.mocked(buscarContaPorId).mockResolvedValue({
+      id: "conta-em-provisionamento",
+      ativo: false,
+    } as any);
+    const resultado = await comContaEmProvisionamento(
+      "conta-em-provisionamento",
+      async () => contaIdAtual()
+    );
+    expect(resultado).toBe("conta-em-provisionamento");
+  });
+
+  it("comContaEmProvisionamento lança se a conta não existir — nunca roda fn()", async () => {
+    const { comContaEmProvisionamento } = await import("./db");
+    vi.mocked(buscarContaPorId).mockResolvedValue(null);
+    const fnMock = vi.fn(async () => "nunca deveria rodar");
+    await expect(
+      comContaEmProvisionamento("conta-inexistente", fnMock)
+    ).rejects.toThrow();
+    expect(fnMock).not.toHaveBeenCalled();
+  });
+
   it("resolve pelo bearer token quando não há cookie nem override", async () => {
     const { contaIdAtual } = await import("./db");
     vi.mocked(cookies).mockResolvedValue({ get: () => undefined } as any);

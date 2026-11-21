@@ -16,8 +16,43 @@
 //   6. POST /assinaturas/{id}/envio   → envia de verdade; a resposta traz
 //      signature_link por assinante.
 import crypto from "crypto";
+import { contaIdAtual } from "./db";
+import { buscarContaControladora } from "./contas-db";
 
 const TRAMITA_PLANILHA_BASE = "https://planilha.tramitacaointeligente.com.br";
+
+// Achado C3 da revisão final do branch inteiro (Steps 6-7, confirmado pelo
+// controller como a mesma classe de bug): TRAMITASIGN_BASE_URL/API_KEY
+// acima são lidas do env GLOBAL do processo, sem resolução por conta
+// nenhuma — exatamente o mesmo problema já corrigido em
+// prevbot-outbound.ts/prevbot-status.ts, só que aqui o gatilho não é um
+// cron (é uma Server Action autenticada, assinaturas-actions.ts, "enviar
+// para assinatura"), mas o vazamento é da mesma natureza: qualquer conta
+// locatária que use essa tela sobe o documento e cria o envelope de
+// assinatura na conta TramitaSign do próprio Orlando, não na dela.
+//
+// Fix interino, fail-closed (idêntico ao de C3): só a conta CONTROLADORA
+// pode de fato chamar a API real do TramitaSign daqui. Qualquer outra
+// conta recebe um resultado "vazio"/null/false claro, com log, nunca uma
+// chamada real. Uma config de outbound de verdade por conta é trabalho de
+// produto novo, fora de escopo deste plano.
+async function contaAutorizadaParaChamarTramitaSign(): Promise<boolean> {
+  try {
+    const [contaId, controladora] = await Promise.all([
+      contaIdAtual(),
+      buscarContaControladora(),
+    ]);
+    return !!controladora && contaId === controladora.id;
+  } catch {
+    return false;
+  }
+}
+
+function logIntegracaoNaoConfigurada(funcao: string): void {
+  console.log(
+    `[TramitaSign] ${funcao}: integração não configurada pra esta conta.`
+  );
+}
 
 function baseUrl(): string {
   // TRAMITASIGN_BASE_URL em produção estava salva terminando em "/api"
@@ -121,6 +156,10 @@ export async function tramitaBuscarPublicacoesAPI(dias = 30): Promise<
 > {
   const key = apiKey();
   if (!key) return [];
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaBuscarPublicacoesAPI");
+    return [];
+  }
 
   // Calcula a data de corte
   const corte = new Date();
@@ -213,6 +252,10 @@ export async function tramitaCriarCliente(dados: {
   telefone?: string | null;
   cpf?: string | null;
 }): Promise<{ id: number | string } | null> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaCriarCliente");
+    return null;
+  }
   try {
     const payload: Record<string, unknown> = {
       customer: {
@@ -242,6 +285,10 @@ export async function tramitaCriarNota(
   userId: string,
   conteudo: string
 ): Promise<boolean> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaCriarNota");
+    return false;
+  }
   try {
     const res = await fetch(`${baseUrl()}/notas`, {
       method: "POST",
@@ -263,6 +310,10 @@ export interface TramitaUserIdResultado {
 }
 
 export async function tramitaObterUserId(): Promise<TramitaUserIdResultado> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaObterUserId");
+    return { userId: "", erro: "integração não configurada pra esta conta" };
+  }
   const url = `${baseUrl()}/usuarios?per_page=1`;
   try {
     const res = await fetch(url, {
@@ -305,6 +356,10 @@ export async function tramitaUploadArquivo(
   filename: string,
   contentType = "application/pdf"
 ): Promise<TramitaUploadResultado> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaUploadArquivo");
+    return { id: null, erro: "integração não configurada pra esta conta" };
+  }
   try {
     const checksum = crypto.createHash("md5").update(buffer).digest("base64");
 
@@ -381,6 +436,10 @@ export async function tramitaCriarEnvelopeAssinatura(params: {
   nome: string;
   uploadIds: number[];
 }): Promise<{ id: number } | null> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaCriarEnvelopeAssinatura");
+    return null;
+  }
   try {
     const res = await fetch(`${baseUrlV2()}/assinaturas`, {
       method: "POST",
@@ -440,6 +499,10 @@ export async function tramitaAtualizarSignatarios(
   envelopeId: number,
   signers: TramitaSignerInput[]
 ): Promise<boolean> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaAtualizarSignatarios");
+    return false;
+  }
   try {
     const res = await fetch(`${baseUrlV2()}/assinaturas/${envelopeId}`, {
       method: "PATCH",
@@ -540,6 +603,10 @@ export async function tramitaEnviarEnvelopeAssinatura(
   signers: TramitaSignerResultado[];
   signedUrls: string[];
 } | null> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaEnviarEnvelopeAssinatura");
+    return null;
+  }
   try {
     // v2: sem corpo (ajustes vão antes, num PATCH) — Idempotency-Key evita
     // duplicar o envio se a chamada precisar ser repetida por timeout.
@@ -578,6 +645,10 @@ export async function tramitaObterEnvelopeAssinatura(
   signers: TramitaSignerResultado[];
   signedUrls: string[];
 } | null> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaObterEnvelopeAssinatura");
+    return null;
+  }
   try {
     const res = await fetch(`${baseUrlV2()}/assinaturas/${envelopeId}`, {
       headers: headers(),
@@ -620,6 +691,10 @@ export async function tramitaObterEnvelopeAssinatura(
 export async function tramitaGarantirProcessoCadastrado(
   numeroCNJ: string
 ): Promise<boolean> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaGarantirProcessoCadastrado");
+    return false;
+  }
   try {
     const res = await fetch(`${baseUrl()}/processos`, {
       method: "POST",
@@ -662,6 +737,10 @@ export interface TramitaMovimento {
 export async function tramitaBuscarMovimentacoes(
   numeroCNJ: string
 ): Promise<TramitaMovimento[]> {
+  if (!(await contaAutorizadaParaChamarTramitaSign())) {
+    logIntegracaoNaoConfigurada("tramitaBuscarMovimentacoes");
+    return [];
+  }
   const idSemMascara = numeroCNJ.replace(/\D/g, "");
   try {
     const res = await fetch(

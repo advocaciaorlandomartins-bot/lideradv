@@ -109,6 +109,24 @@ describe("calcularPrazo", () => {
     });
     expect(comFora.dataFatal).toBe(sem.dataFatal);
   });
+
+  it("fim de semana que também está em diasDesconsiderados não conta em modo corridos", () => {
+    // dia1=01(seg) ... dia5=05(sex) -> 06(sab, desconsiderado) não conta
+    // dia6=07(dom) dia7=08(seg) -> dataFatal 08, sem prorrogação
+    const r = calcularPrazo({
+      inicio: "2027-03-01",
+      dias: 7,
+      modo: "corridos",
+      suspenderRecesso: false,
+      diasDesconsiderados: ["2027-03-06"],
+      calendario: [],
+    });
+    expect(r.dataFatal).toBe("2027-03-08");
+    const sabado = r.dias.find((d) => d.data === "2027-03-06");
+    expect(sabado?.tipo).toBe("desconsiderado");
+    expect(sabado?.numero).toBeUndefined();
+    expect(r.dias.find((d) => d.data === "2027-03-07")?.numero).toBe(6);
+  });
 });
 
 describe("calcularLembrete", () => {

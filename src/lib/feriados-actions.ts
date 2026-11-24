@@ -23,7 +23,9 @@ export async function criarFeriadoLocalAction(
   const data = ((formData.get("data") as string) ?? "").trim();
   const nome = ((formData.get("nome") as string) ?? "").trim();
   const abrangencia = ((formData.get("abrangencia") as string) ?? "").trim();
-  const uf = ((formData.get("uf") as string) ?? "").trim() || null;
+  const uf =
+    ((formData.get("uf") as string) ?? "").trim().toUpperCase().slice(0, 2) ||
+    null;
   const municipio =
     ((formData.get("municipio") as string) ?? "").trim() || null;
   const tribunal = ((formData.get("tribunal") as string) ?? "").trim() || null;

@@ -4,6 +4,7 @@ import { hasPermission } from "@/lib/permissoes";
 import { getEscritorioConfig } from "@/lib/escritorio-db";
 import { getMensagensConfig } from "@/lib/mensagens-config-db";
 import { agentesEstaoAtivos } from "@/lib/config-agentes-db";
+import { listarFeriados } from "@/lib/feriados-db";
 import ConfigTabs from "@/components/dashboard/configuracoes/config-tabs";
 
 export const metadata = { title: "Configurações — LiderAdv" };
@@ -13,10 +14,11 @@ export default async function ConfiguracoesPage() {
   const user = await getSession();
   if (!user || !hasPermission(user, "configuracoes", "ver")) notFound();
 
-  const [config, mensagensConfig, agentesAtivos] = await Promise.all([
+  const [config, mensagensConfig, agentesAtivos, feriados] = await Promise.all([
     getEscritorioConfig(),
     getMensagensConfig(),
     agentesEstaoAtivos(),
+    listarFeriados(),
   ]);
 
   return (
@@ -35,6 +37,7 @@ export default async function ConfiguracoesPage() {
         config={config}
         mensagensConfig={mensagensConfig}
         agentesAtivos={agentesAtivos}
+        feriados={feriados}
       />
     </div>
   );

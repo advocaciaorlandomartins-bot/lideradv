@@ -229,3 +229,24 @@ própria, cria o `controle` do mesmo jeito que o fluxo manual cria.
 - Onde exatamente na tela de criação/edição de `controle` o botão entra.
 - Formato exato da seed de feriados 2026–2030 (uma migration por ano ou
   uma só com todas).
+
+## Perfil "Justiça Federal" — lista proposta (não seedada, aguardando aprovação)
+
+A Task 2 seeda só os 8 feriados nacionais fixos já em produção hoje em
+`publicacoes-datas.ts` (`FERIADOS_FIXOS`). As datas abaixo são as que um
+perfil "Justiça Federal" plausivelmente precisaria, mas nenhuma delas é
+seedada nem fica acessível por nenhuma tela ou tool enquanto Orlando não
+aprovar a lista explicitamente (ver "O que fica pro Orlando confirmar"
+acima) — isto é só o parking lot documentado do Checkpoint B:
+
+- **Carnaval** (segunda e terça) — móvel, depende da Páscoa daquele ano.
+- **Quinta e Sexta-feira Santa** — móveis, idem.
+- **Corpus Christi** — móvel, idem.
+
+Nenhuma dessas datas é fixa por mês/dia como as 8 nacionais: cada ano
+exige calcular ou buscar a data certa (ex: via algoritmo de Páscoa ou
+tabela anual oficial do CNJ/TRF) antes de inserir qualquer linha em
+`feriados`. Até essa aprovação, a tabela `feriados` não tem nenhuma linha
+`abrangencia='federal'`, e nenhum código lê esta lista — ela existe apenas
+como registro da investigação, para quando Orlando decidir ativar o
+perfil.

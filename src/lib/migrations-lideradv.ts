@@ -403,5 +403,88 @@ export async function rodarMigrations(): Promise<
       sql`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS e_suporte BOOLEAN NOT NULL DEFAULT FALSE`
   );
 
+  // Calendário de feriados (Task 2, calculadora de prazo fatal) — sem coluna
+  // de conta: o banco inteiro já é de um único escritório (ver design doc),
+  // "nacional" vs "local" é só uma questão de quem inseriu a linha (seed vs
+  // tela de Configurações). UNIQUE(data, nome) é o que torna o seed abaixo
+  // idempotente via ON CONFLICT.
+  await run(
+    "feriados",
+    () => sql`
+      CREATE TABLE IF NOT EXISTS feriados (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        data DATE NOT NULL,
+        nome TEXT NOT NULL,
+        abrangencia TEXT NOT NULL CHECK (abrangencia IN ('nacional','federal','estadual','municipal')),
+        uf TEXT,
+        municipio TEXT,
+        tribunal TEXT,
+        origem TEXT NOT NULL DEFAULT 'manual',
+        ativo BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(data, nome)
+      )
+    `
+  );
+
+  await run(
+    "feriados.idx_data",
+    () =>
+      sql`CREATE INDEX IF NOT EXISTS feriados_data_idx ON feriados (data) WHERE ativo`
+  );
+
+  // Seed dos 8 feriados nacionais fixos já em produção hoje em
+  // publicacoes-datas.ts (FERIADOS_FIXOS) — só esses, nada móvel/regional
+  // (Carnaval, Semana Santa, Corpus Christi ficam de fora de propósito, ver
+  // seção "Justiça Federal" do design doc). ON CONFLICT (data, nome) DO
+  // NOTHING torna esta migration segura de rodar de novo em toda conta.
+  await run(
+    "feriados.seed_nacional",
+    () => sql`
+      INSERT INTO feriados (data, nome, abrangencia, origem) VALUES
+        ('2026-01-01', 'Confraternização Universal', 'nacional', 'seed'),
+        ('2026-04-21', 'Tiradentes', 'nacional', 'seed'),
+        ('2026-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
+        ('2026-09-07', 'Independência do Brasil', 'nacional', 'seed'),
+        ('2026-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
+        ('2026-11-02', 'Finados', 'nacional', 'seed'),
+        ('2026-11-15', 'Proclamação da República', 'nacional', 'seed'),
+        ('2026-12-25', 'Natal', 'nacional', 'seed'),
+        ('2027-01-01', 'Confraternização Universal', 'nacional', 'seed'),
+        ('2027-04-21', 'Tiradentes', 'nacional', 'seed'),
+        ('2027-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
+        ('2027-09-07', 'Independência do Brasil', 'nacional', 'seed'),
+        ('2027-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
+        ('2027-11-02', 'Finados', 'nacional', 'seed'),
+        ('2027-11-15', 'Proclamação da República', 'nacional', 'seed'),
+        ('2027-12-25', 'Natal', 'nacional', 'seed'),
+        ('2028-01-01', 'Confraternização Universal', 'nacional', 'seed'),
+        ('2028-04-21', 'Tiradentes', 'nacional', 'seed'),
+        ('2028-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
+        ('2028-09-07', 'Independência do Brasil', 'nacional', 'seed'),
+        ('2028-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
+        ('2028-11-02', 'Finados', 'nacional', 'seed'),
+        ('2028-11-15', 'Proclamação da República', 'nacional', 'seed'),
+        ('2028-12-25', 'Natal', 'nacional', 'seed'),
+        ('2029-01-01', 'Confraternização Universal', 'nacional', 'seed'),
+        ('2029-04-21', 'Tiradentes', 'nacional', 'seed'),
+        ('2029-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
+        ('2029-09-07', 'Independência do Brasil', 'nacional', 'seed'),
+        ('2029-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
+        ('2029-11-02', 'Finados', 'nacional', 'seed'),
+        ('2029-11-15', 'Proclamação da República', 'nacional', 'seed'),
+        ('2029-12-25', 'Natal', 'nacional', 'seed'),
+        ('2030-01-01', 'Confraternização Universal', 'nacional', 'seed'),
+        ('2030-04-21', 'Tiradentes', 'nacional', 'seed'),
+        ('2030-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
+        ('2030-09-07', 'Independência do Brasil', 'nacional', 'seed'),
+        ('2030-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
+        ('2030-11-02', 'Finados', 'nacional', 'seed'),
+        ('2030-11-15', 'Proclamação da República', 'nacional', 'seed'),
+        ('2030-12-25', 'Natal', 'nacional', 'seed')
+      ON CONFLICT (data, nome) DO NOTHING
+    `
+  );
+
   return migrations;
 }

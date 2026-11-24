@@ -22,6 +22,7 @@ import {
 import type { CargaColaborador } from "@/lib/controladoria-db";
 import ChecklistManager from "@/components/dashboard/controladoria/checklist-manager";
 import TimesheetHistory from "@/components/dashboard/controladoria/timesheet-history";
+import CalcularPrazoPanel from "@/components/dashboard/controles/calcular-prazo-panel";
 
 /**
  * Seletor de responsável rico — um <select> nativo só cabe uma linha de
@@ -256,6 +257,7 @@ export default function ControleForm({
   const [prazoInterno, setPrazoInterno] = useState(
     controle?.prazo_interno ?? ""
   );
+  const [mostrarCalculadoraPrazo, setMostrarCalculadoraPrazo] = useState(false);
   // toISOString() pega a data em UTC — entre 21h e 23h59 em Brasília um
   // prazo cadastrado pra HOJE já aparecia marcado como "data já passou"
   // nesse aviso, horas antes do real. Mesmo bug já corrigido em outras
@@ -550,7 +552,22 @@ export default function ControleForm({
               >
                 {isDCB ? "−15 dias" : "+2 dias"}
               </button>
+              {tipo === "prazos" && (
+                <button
+                  type="button"
+                  onClick={() => setMostrarCalculadoraPrazo((v) => !v)}
+                  title="Calcular prazo fatal a partir de dias úteis/corridos, feriados e recesso"
+                  className="shrink-0 h-10 rounded-lg border border-border px-3 font-body text-xs font-semibold text-fg hover:border-primary hover:text-primary transition-colors"
+                >
+                  Calcular prazo fatal
+                </button>
+              )}
             </div>
+            {tipo === "prazos" && mostrarCalculadoraPrazo && (
+              <div className="mt-3">
+                <CalcularPrazoPanel onAplicar={setPrazoInterno} />
+              </div>
+            )}
           </div>
 
           {/* ── Campos exclusivos: Benefícios Implantados ── */}

@@ -9,6 +9,8 @@ import { getColaboradorIdForUser } from "./usuarios-db";
 import { podeAcessarCliente } from "./acesso";
 import { getTipoConfig } from "./controles-types";
 import { escritorioConfigTag } from "./escritorio-db";
+import { calcularPrazo } from "./prazos/calcular-prazo";
+import { getCalendario } from "./feriados-db";
 import type { SessionUser } from "./session";
 
 // Rótulo amigável exibido na tela como "trace" de consultas (ex: "Consultou o
@@ -43,6 +45,7 @@ export const IRIS_TOOL_LABELS: Record<string, string> = {
   cadastrar_cliente: "Cadastrou um novo cliente",
   complementar_cliente: "Completou dados do cadastro de um cliente",
   criar_controle: "Criou um controle (audiência/prazo/DCB/benefício/alvará)",
+  calcular_e_criar_prazo: "Calculou e criou um prazo processual",
   reagendar_lancamentos_cliente:
     "Reagendou lançamentos financeiros de um cliente em massa",
 };
@@ -839,6 +842,66 @@ export const IRIS_TOOLS: Anthropic.Tool[] = [
         },
       },
       required: ["tipo", "cliente_busca"],
+    },
+  },
+  {
+    name: "calcular_e_criar_prazo",
+    description:
+      "Cria um Prazo Processual (Controles, tipo='prazos') com a data-limite (prazo_interno) SEMPRE calculada pelo motor de contagem de prazos (dias úteis ou corridos, feriados cadastrados, recesso forense 20/12-20/01) — nunca aceita a data-limite já pronta/inventada pelo modelo. Informe inicio (a data do evento que dispara a contagem, ex: data da intimação/publicação, NÃO a data final), dias e modo; a ferramenta calcula e grava o prazo_interno sozinha, igual ao painel 'Calcular prazo fatal' que aparece na tela de Controles. Use esta ferramenta — e não criar_controle — sempre que o usuário descrever o prazo como 'N dias úteis/corridos a partir de X' em vez de já dar a data final pronta; se ele já disser a data-limite final exata, sem precisar de nenhuma contagem, use criar_controle (tipo=prazos) normalmente.",
+    input_schema: {
+      type: "object",
+      properties: {
+        cliente_busca: {
+          type: "string",
+          description: "Nome (ou parte do nome) do cliente.",
+        },
+        processo_busca: {
+          type: "string",
+          description:
+            "Número (ou parte) do processo do cliente pra vincular. Opcional.",
+        },
+        inicio: {
+          type: "string",
+          description:
+            "Data do evento que dispara a contagem do prazo (ex: data da intimação/publicação), YYYY-MM-DD. O motor conta os dias a partir daqui — nunca informe aqui a data final já calculada.",
+        },
+        dias: {
+          type: "integer",
+          description: "Quantidade de dias do prazo. Inteiro, >= 0.",
+        },
+        modo: {
+          type: "string",
+          description: "'uteis' (dias úteis) ou 'corridos' (dias corridos).",
+        },
+        suspender_recesso: {
+          type: "string",
+          description:
+            "'true' ou 'false' — se a contagem suspende durante o recesso forense (20/12 a 20/01). Opcional, padrão 'true'. Prazos de INSS/CRPS normalmente NÃO suspendem — a ferramenta já avisa isso na resposta quando modo=corridos e suspender_recesso=true.",
+        },
+        descricao: {
+          type: "string",
+          description:
+            "Descrição do prazo (ex: 'Prazo para recurso', 'Impugnação ao laudo'). Obrigatório.",
+        },
+        prioridade: {
+          type: "string",
+          description: "baixa, media ou alta. Opcional, padrão media.",
+        },
+        fatal: {
+          type: "string",
+          description:
+            "'true' se perder esse prazo encerra direito do cliente (ex: prazo recursal) — dispara alerta imediato por WhatsApp pro escritório. Opcional, padrão false.",
+        },
+        observacoes: {
+          type: "string",
+          description: "Observações livres. Opcional.",
+        },
+        tipo_demanda: {
+          type: "string",
+          description: "Judicial, Extrajudicial ou Consultiva. Opcional.",
+        },
+      },
+      required: ["cliente_busca", "inicio", "dias", "modo", "descricao"],
     },
   },
   {
@@ -3040,6 +3103,182 @@ async function executarFerramentaIrisInterno(
         mensagem: `Controle "${getTipoConfig(tipo).label}" criado pra ${clienteNome3}${processoId3 ? " (processo vinculado)" : ""}.${cascataMsg}${dcbMsg}`,
         controle_id: novoId,
         cliente_id: clienteId3,
+      });
+    }
+
+    case "calcular_e_criar_prazo": {
+      if (!hasPermission(session, "controles", "criar")) {
+        return JSON.stringify({
+          ok: false,
+          erro: "Este usuário não tem permissão pra criar controles. Explique isso educadamente e não tente de novo.",
+        });
+      }
+
+      const clienteBuscaPrazo = String(input.cliente_busca ?? "").trim();
+      const inicioPrazo = String(input.inicio ?? "").trim();
+      const diasPrazo = Number(input.dias);
+      const modoPrazoInput = String(input.modo ?? "").trim();
+      const descricaoPrazo = String(input.descricao ?? "").trim();
+
+      if (
+        !clienteBuscaPrazo ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(inicioPrazo) ||
+        !Number.isInteger(diasPrazo) ||
+        diasPrazo < 0 ||
+        (modoPrazoInput !== "uteis" && modoPrazoInput !== "corridos") ||
+        !descricaoPrazo
+      ) {
+        return JSON.stringify({
+          ok: false,
+          erro: "Informe cliente_busca, inicio (YYYY-MM-DD, a data do evento que dispara a contagem), dias (inteiro >= 0), modo ('uteis' ou 'corridos') e descricao.",
+        });
+      }
+      const modoPrazo: "uteis" | "corridos" = modoPrazoInput;
+
+      const candidatosClientePrazo = await buscarClientesPorNome(
+        session,
+        clienteBuscaPrazo
+      );
+      if (candidatosClientePrazo.length === 0) {
+        return JSON.stringify({
+          ok: false,
+          erro: `Nenhum cliente encontrado com "${clienteBuscaPrazo}". Se for cliente novo, use cadastrar_cliente antes.`,
+        });
+      }
+      if (candidatosClientePrazo.length > 1) {
+        return JSON.stringify({
+          ok: false,
+          erro: `Mais de um cliente encontrado com "${clienteBuscaPrazo}" — pergunte ao usuário qual, ou seja mais específico.`,
+          opcoes: candidatosClientePrazo.map((c) => c.name),
+        });
+      }
+      const clienteIdPrazo = String(candidatosClientePrazo[0].id);
+      const clienteNomePrazo = String(candidatosClientePrazo[0].name);
+      if (!(await podeAcessarCliente(session, clienteIdPrazo))) {
+        return JSON.stringify({
+          ok: false,
+          erro: "Este usuário não tem acesso a esse cliente. Explique isso educadamente e não tente de novo.",
+        });
+      }
+
+      let processoIdPrazo: string | null = null;
+      const processoBuscaPrazo = String(input.processo_busca ?? "").trim();
+      if (processoBuscaPrazo) {
+        const candidatosProcessoPrazo = await sql`
+          SELECT id::text, numero FROM processos
+          WHERE client_id = ${clienteIdPrazo}::uuid AND deleted_at IS NULL
+            AND numero ILIKE ${"%" + processoBuscaPrazo + "%"}
+          LIMIT 5
+        `;
+        if (candidatosProcessoPrazo.length === 1) {
+          processoIdPrazo = String(candidatosProcessoPrazo[0].id);
+        } else if (candidatosProcessoPrazo.length > 1) {
+          return JSON.stringify({
+            ok: false,
+            erro: `Mais de um processo de ${clienteNomePrazo} bate com "${processoBuscaPrazo}" — seja mais específico.`,
+            opcoes: candidatosProcessoPrazo.map((p) => p.numero),
+          });
+        }
+        // 0 encontrados: segue sem processo_id, não bloqueia o controle
+      }
+
+      const strOrNullPrazo = (v: unknown) =>
+        typeof v === "string" && v.trim() ? v.trim() : null;
+      const prioridadePrazo = ["baixa", "media", "alta"].includes(
+        String(input.prioridade ?? "").trim()
+      )
+        ? String(input.prioridade).trim()
+        : "media";
+      const fatalPrazo = String(input.fatal ?? "").trim() === "true";
+      const observacoesPrazo = strOrNullPrazo(input.observacoes);
+      const tipoDemandaPrazo = strOrNullPrazo(input.tipo_demanda);
+      // Único insumo de contagem opcional desta ferramenta além de
+      // inicio/dias/modo — nunca uma data. Default 'true' (suspende no
+      // recesso), igual ao motor (calcularPrazo também assume isso por
+      // padrão quando suspenderRecesso vem undefined).
+      const suspenderRecessoPrazo =
+        String(input.suspender_recesso ?? "true").trim() !== "false";
+
+      // Mesma proteção contra duplicata que criar_controle já tem pra
+      // prazos: sem isso, pedir a mesma coisa duas vezes criava controle
+      // repetido.
+      const duplicataPrazo = await sql`
+        SELECT id FROM controles
+        WHERE cliente_id = ${clienteIdPrazo}::uuid AND tipo = 'prazos'
+          AND data_evento = ${inicioPrazo}::date
+          AND (status IS NULL OR status != 'cancelado')
+        LIMIT 1
+      `;
+      if (duplicataPrazo.length > 0) {
+        return JSON.stringify({
+          ok: false,
+          erro: `Já existe um controle "${getTipoConfig("prazos").label}" pra ${clienteNomePrazo} com início nessa data (${inicioPrazo}). Não crie duplicado — se for outra informação, atualize o controle existente pela tela.`,
+          duplicataDetectada: true,
+        });
+      }
+
+      // REGRA MAIS IMPORTANTE DESTA FERRAMENTA: a data-limite (prazo_interno)
+      // nunca vem de um campo digitado pelo modelo — o input_schema desta
+      // ferramenta nem tem um campo de data final. Ela é SEMPRE derivada
+      // aqui, chamando o mesmo motor puro (calcularPrazo) usado pelo painel
+      // manual "Calcular prazo fatal" em Controles, com os insumos de
+      // contagem (inicio/dias/modo/suspender_recesso) — nunca com uma data
+      // pronta.
+      const calendarioPrazo = await getCalendario();
+      const resultadoPrazo = calcularPrazo({
+        inicio: inicioPrazo,
+        dias: diasPrazo,
+        modo: modoPrazo,
+        suspenderRecesso: suspenderRecessoPrazo,
+        calendario: calendarioPrazo,
+      });
+
+      let novoIdPrazo: string;
+      try {
+        const dadosPrazo = JSON.stringify({
+          calculo: {
+            inicio: inicioPrazo,
+            dias: diasPrazo,
+            modo: modoPrazo,
+            suspenderRecesso: suspenderRecessoPrazo,
+          },
+        });
+        const rows = await sql`
+          INSERT INTO controles (tipo, data_evento, prazo_interno, descricao, prioridade, fatal, cliente_id, processo_id, responsavel_id, tipo_demanda, observacoes, dados)
+          VALUES ('prazos', ${inicioPrazo}::date, ${resultadoPrazo.dataFatal}::date,
+                  ${descricaoPrazo}, ${prioridadePrazo}, ${fatalPrazo},
+                  ${clienteIdPrazo}::uuid, ${processoIdPrazo}::uuid, ${session.id}::uuid, ${tipoDemandaPrazo}, ${observacoesPrazo}, ${dadosPrazo}::jsonb)
+          RETURNING id::text
+        `;
+        novoIdPrazo = String(rows[0].id);
+      } catch (e) {
+        console.error("[iris-tools] falha ao criar prazo calculado:", e);
+        return JSON.stringify({
+          ok: false,
+          erro: "Erro ao salvar o prazo no banco de dados.",
+        });
+      }
+
+      if (fatalPrazo) {
+        try {
+          const { alertarPrazoFatalNovo } = await import("./resumo-diario");
+          await alertarPrazoFatalNovo(
+            descricaoPrazo,
+            resultadoPrazo.dataFatal,
+            clienteNomePrazo
+          );
+        } catch (e) {
+          console.error("[iris-tools] falha ao alertar prazo fatal:", e);
+        }
+      }
+
+      return JSON.stringify({
+        ok: true,
+        mensagem: `Prazo "${descricaoPrazo}" criado pra ${clienteNomePrazo}${processoIdPrazo ? " (processo vinculado)" : ""} — prazo-limite calculado: ${resultadoPrazo.dataFatal}.${resultadoPrazo.motivoProrrogacao ? ` ${resultadoPrazo.motivoProrrogacao}` : ""}`,
+        controle_id: novoIdPrazo,
+        cliente_id: clienteIdPrazo,
+        prazo_interno: resultadoPrazo.dataFatal,
+        avisos: resultadoPrazo.avisos,
       });
     }
 

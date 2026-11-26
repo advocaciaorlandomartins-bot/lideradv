@@ -438,50 +438,26 @@ export async function rodarMigrations(): Promise<
   // (Carnaval, Semana Santa, Corpus Christi ficam de fora de propósito, ver
   // seção "Justiça Federal" do design doc). ON CONFLICT (data, nome) DO
   // NOTHING torna esta migration segura de rodar de novo em toda conta.
+  // Faixa 2020-2035: cobre publicações antigas ainda em consulta e uma
+  // folga razoável pra frente (antes era só 2026-2030, e qualquer data fora
+  // disso ficava sem nenhum feriado nacional no motor novo). Ampliar a faixa
+  // aqui e rodar de novo só acrescenta os anos que faltam.
   await run(
     "feriados.seed_nacional",
     () => sql`
-      INSERT INTO feriados (data, nome, abrangencia, origem) VALUES
-        ('2026-01-01', 'Confraternização Universal', 'nacional', 'seed'),
-        ('2026-04-21', 'Tiradentes', 'nacional', 'seed'),
-        ('2026-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
-        ('2026-09-07', 'Independência do Brasil', 'nacional', 'seed'),
-        ('2026-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
-        ('2026-11-02', 'Finados', 'nacional', 'seed'),
-        ('2026-11-15', 'Proclamação da República', 'nacional', 'seed'),
-        ('2026-12-25', 'Natal', 'nacional', 'seed'),
-        ('2027-01-01', 'Confraternização Universal', 'nacional', 'seed'),
-        ('2027-04-21', 'Tiradentes', 'nacional', 'seed'),
-        ('2027-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
-        ('2027-09-07', 'Independência do Brasil', 'nacional', 'seed'),
-        ('2027-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
-        ('2027-11-02', 'Finados', 'nacional', 'seed'),
-        ('2027-11-15', 'Proclamação da República', 'nacional', 'seed'),
-        ('2027-12-25', 'Natal', 'nacional', 'seed'),
-        ('2028-01-01', 'Confraternização Universal', 'nacional', 'seed'),
-        ('2028-04-21', 'Tiradentes', 'nacional', 'seed'),
-        ('2028-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
-        ('2028-09-07', 'Independência do Brasil', 'nacional', 'seed'),
-        ('2028-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
-        ('2028-11-02', 'Finados', 'nacional', 'seed'),
-        ('2028-11-15', 'Proclamação da República', 'nacional', 'seed'),
-        ('2028-12-25', 'Natal', 'nacional', 'seed'),
-        ('2029-01-01', 'Confraternização Universal', 'nacional', 'seed'),
-        ('2029-04-21', 'Tiradentes', 'nacional', 'seed'),
-        ('2029-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
-        ('2029-09-07', 'Independência do Brasil', 'nacional', 'seed'),
-        ('2029-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
-        ('2029-11-02', 'Finados', 'nacional', 'seed'),
-        ('2029-11-15', 'Proclamação da República', 'nacional', 'seed'),
-        ('2029-12-25', 'Natal', 'nacional', 'seed'),
-        ('2030-01-01', 'Confraternização Universal', 'nacional', 'seed'),
-        ('2030-04-21', 'Tiradentes', 'nacional', 'seed'),
-        ('2030-05-01', 'Dia do Trabalho', 'nacional', 'seed'),
-        ('2030-09-07', 'Independência do Brasil', 'nacional', 'seed'),
-        ('2030-10-12', 'Nossa Senhora Aparecida', 'nacional', 'seed'),
-        ('2030-11-02', 'Finados', 'nacional', 'seed'),
-        ('2030-11-15', 'Proclamação da República', 'nacional', 'seed'),
-        ('2030-12-25', 'Natal', 'nacional', 'seed')
+      INSERT INTO feriados (data, nome, abrangencia, origem)
+      SELECT make_date(ano, f.mes, f.dia), f.nome, 'nacional', 'seed'
+      FROM generate_series(2020, 2035) AS ano
+      CROSS JOIN (VALUES
+        (1, 1, 'Confraternização Universal'),
+        (4, 21, 'Tiradentes'),
+        (5, 1, 'Dia do Trabalho'),
+        (9, 7, 'Independência do Brasil'),
+        (10, 12, 'Nossa Senhora Aparecida'),
+        (11, 2, 'Finados'),
+        (11, 15, 'Proclamação da República'),
+        (12, 25, 'Natal')
+      ) AS f(mes, dia, nome)
       ON CONFLICT (data, nome) DO NOTHING
     `
   );

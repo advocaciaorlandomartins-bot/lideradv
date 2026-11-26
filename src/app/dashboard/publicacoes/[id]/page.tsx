@@ -6,7 +6,8 @@ import { hasPermission } from "@/lib/permissoes";
 export const metadata = { title: "Publicação — LiderAdv" };
 
 import { getPublicacaoById } from "@/lib/publicacoes-db";
-import { calcularPrazos } from "@/lib/publicacoes-datas";
+import { calcularPrazosPublicacao } from "@/lib/publicacoes-prazos";
+import { getCalendario } from "@/lib/feriados-db";
 import { getControleByPublicacaoId } from "@/lib/controles-db";
 import {
   ChevronRightIcon,
@@ -73,9 +74,11 @@ export default async function PublicacaoDetalhePage({
   const pub = await getPublicacaoById(Number(id));
   if (!pub) notFound();
 
-  const prazos = calcularPrazos(
+  const calendario = await getCalendario();
+  const prazos = calcularPrazosPublicacao(
     pub.disponibilizacao,
-    pub.resumo_ia?.prazo_dias ?? null
+    pub.resumo_ia?.prazo_dias ?? null,
+    calendario
   );
   const tribunalUrl = getTribunalUrl(pub.tribunal);
   const controleExistente = await getControleByPublicacaoId(pub.id);

@@ -28,6 +28,14 @@ function dataParaIso(d: Date): string {
   ].join("-");
 }
 
+// Só aritmética de calendário ("o dia seguinte"), sem regra de dia útil —
+// essa fica inteira no motor calcularPrazo.
+function diaSeguinteIso(iso: string): string {
+  const [ano, mes, dia] = iso.split("-").map(Number);
+  const d = new Date(Date.UTC(ano, mes - 1, dia + 1));
+  return d.toISOString().slice(0, 10);
+}
+
 function isoParaBr(iso: string): string {
   const [yyyy, mm, dd] = iso.split("-");
   return `${dd}/${mm}/${yyyy}`;
@@ -58,21 +66,21 @@ export function calcularPrazosPublicacao(
 
   const dispIso = dataParaIso(disp);
 
-  const publicacao = calcularPrazo({
-    inicio: dispIso,
-    dias: 1,
-    modo: "uteis",
-    suspenderRecesso: true,
-    calendario,
-  }).dataFatal;
+  // "Próximo dia útil DEPOIS de X": o motor conta `inicio` como dia 1, então
+  // chamar com inicio=X e dias=1 devolveria o próprio X quando X já é útil.
+  // Por isso avançamos 1 dia corrido antes e deixamos o motor achar o
+  // primeiro dia útil a partir daí (feriados, recesso, fim de semana).
+  const proximoDiaUtilApos = (iso: string): string =>
+    calcularPrazo({
+      inicio: diaSeguinteIso(iso),
+      dias: 1,
+      modo: "uteis",
+      suspenderRecesso: true,
+      calendario,
+    }).dataFatal;
 
-  const inicioPrazo = calcularPrazo({
-    inicio: publicacao,
-    dias: 1,
-    modo: "uteis",
-    suspenderRecesso: true,
-    calendario,
-  }).dataFatal;
+  const publicacao = proximoDiaUtilApos(dispIso);
+  const inicioPrazo = proximoDiaUtilApos(publicacao);
 
   const prazoFinal =
     prazoDias != null

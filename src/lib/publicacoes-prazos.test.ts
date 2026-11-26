@@ -1,127 +1,54 @@
 import { describe, it, expect } from "vitest";
-import { calcularPrazo } from "./prazos/calcular-prazo";
 import { calcularPrazosPublicacao } from "./publicacoes-prazos";
 
-// Converte dd/mm/yyyy -> yyyy-mm-dd só para montar a expectativa do teste
-// (o helper em si recebe/devolve dd/mm/yyyy, igual ao motor antigo).
-function brParaIso(br: string): string {
-  const [dd, mm, yyyy] = br.split("/");
-  return `${yyyy}-${mm}-${dd}`;
-}
-function isoParaBr(iso: string): string {
-  const [yyyy, mm, dd] = iso.split("-");
-  return `${dd}/${mm}/${yyyy}`;
-}
-
+// Datas esperadas são ABSOLUTAS, conferidas à mão (dia da semana verificado
+// com getUTCDay). Não recalcular a expectativa chamando calcularPrazo: a
+// versão anterior deste teste fazia isso e por isso nunca pegou o off-by-one
+// (motor conta `inicio` como dia 1, então dias=1 devolvia o próprio dia).
 describe("calcularPrazosPublicacao", () => {
-  // 2027-03-01 é segunda-feira — mesma data-base usada nos testes do motor
-  // (Task 1), sem feriado nem recesso no meio, pra manter o teste simples.
-  const disponibilizacaoBr = "01/03/2027";
   const calendario = [{ data: "2027-05-01", nome: "Dia do Trabalho" }];
 
-  it("delega ao motor calcularPrazo para publicacao e inicio_prazo (não reimplementa a regra)", () => {
-    const resultado = calcularPrazosPublicacao(
-      disponibilizacaoBr,
-      null,
-      calendario
-    );
-    expect(resultado).not.toBeNull();
-
-    // Replica a composição esperada encadeando calcularPrazo diretamente,
-    // em vez de hardcodar uma data copiada do comportamento do motor antigo.
-    const publicacaoEsperada = calcularPrazo({
-      inicio: brParaIso(disponibilizacaoBr),
-      dias: 1,
-      modo: "uteis",
-      suspenderRecesso: true,
-      calendario,
-    }).dataFatal;
-    const inicioPrazoEsperado = calcularPrazo({
-      inicio: publicacaoEsperada,
-      dias: 1,
-      modo: "uteis",
-      suspenderRecesso: true,
-      calendario,
-    }).dataFatal;
-
-    expect(resultado!.disponibilizacao).toBe(disponibilizacaoBr);
-    expect(resultado!.publicacao).toBe(isoParaBr(publicacaoEsperada));
-    expect(resultado!.inicio_prazo).toBe(isoParaBr(inicioPrazoEsperado));
-    expect(resultado!.prazo_final).toBeNull();
+  it("disponibilização numa segunda útil: publicação na terça, início na quarta", () => {
+    // 01/03/2027 = segunda (getUTCDay 1)
+    const r = calcularPrazosPublicacao("01/03/2027", null, calendario);
+    expect(r).not.toBeNull();
+    expect(r!.disponibilizacao).toBe("01/03/2027");
+    expect(r!.publicacao).toBe("02/03/2027"); // terça
+    expect(r!.inicio_prazo).toBe("03/03/2027"); // quarta
+    expect(r!.prazo_final).toBeNull();
   });
 
-  it("delega ao motor calcularPrazo para prazo_final a partir do inicio_prazo, com prazoDias dias úteis", () => {
-    const prazoDias = 15;
-    const resultado = calcularPrazosPublicacao(
-      disponibilizacaoBr,
-      prazoDias,
-      calendario
-    );
-    expect(resultado).not.toBeNull();
-
-    const publicacaoEsperada = calcularPrazo({
-      inicio: brParaIso(disponibilizacaoBr),
-      dias: 1,
-      modo: "uteis",
-      suspenderRecesso: true,
-      calendario,
-    }).dataFatal;
-    const inicioPrazoEsperado = calcularPrazo({
-      inicio: publicacaoEsperada,
-      dias: 1,
-      modo: "uteis",
-      suspenderRecesso: true,
-      calendario,
-    }).dataFatal;
-    const prazoFinalEsperado = calcularPrazo({
-      inicio: inicioPrazoEsperado,
-      dias: prazoDias,
-      modo: "uteis",
-      suspenderRecesso: true,
-      calendario,
-    }).dataFatal;
-
-    expect(resultado!.prazo_final).toBe(isoParaBr(prazoFinalEsperado));
+  it("disponibilização numa sexta: publicação pula o fim de semana pra segunda, início na terça", () => {
+    // 05/03/2027 = sexta (5); 08/03 = segunda (1); 09/03 = terça (2)
+    const r = calcularPrazosPublicacao("05/03/2027", null, calendario);
+    expect(r!.publicacao).toBe("08/03/2027");
+    expect(r!.inicio_prazo).toBe("09/03/2027");
   });
 
-  it("respeita recesso forense (20/12-20/01) por delegar ao motor, não a um cálculo local de dia útil", () => {
-    // Disponibilização em 15/12 (quarta) — publicação (+1 útil) cairia em
-    // 16/12, início (+1 útil) em 17/12, mas qualquer expansão pro período de
-    // recesso deve vir do motor (Task 1), não de uma regra reimplementada
-    // aqui. Usamos uma disponibilização dentro do recesso para evidenciar
-    // a delegação: se o helper reimplementasse a regra (dias úteis simples,
-    // sem recesso), o resultado destoaria do motor chamado diretamente.
-    const dispRecesso = "24/12/2027"; // sexta-feira, dentro do recesso
-    const resultado = calcularPrazosPublicacao(dispRecesso, null, calendario);
-    expect(resultado).not.toBeNull();
+  it("prazo_final conta prazoDias úteis a partir do início (início = dia 1)", () => {
+    // Início 03/03/2027 (qua) = dia 1. Úteis: 03,04,05 (3), 08-12 (8),
+    // 15-19 (13), 22 (14), 23 (15) -> 23/03/2027 (terça, getUTCDay 2).
+    // Antes da correção o resultado era 19/03/2027.
+    const r = calcularPrazosPublicacao("01/03/2027", 15, calendario);
+    expect(r!.inicio_prazo).toBe("03/03/2027");
+    expect(r!.prazo_final).toBe("23/03/2027");
+  });
 
-    const publicacaoEsperada = calcularPrazo({
-      inicio: brParaIso(dispRecesso),
-      dias: 1,
-      modo: "uteis",
-      suspenderRecesso: true,
-      calendario,
-    }).dataFatal;
-    const inicioPrazoEsperado = calcularPrazo({
-      inicio: publicacaoEsperada,
-      dias: 1,
-      modo: "uteis",
-      suspenderRecesso: true,
-      calendario,
-    }).dataFatal;
+  it("respeita feriado do calendário no passo +1 dia útil", () => {
+    // 01/03/2027 = segunda; 02/03 (terça) marcado como feriado local.
+    const cal = [...calendario, { data: "2027-03-02", nome: "Feriado local" }];
+    const r = calcularPrazosPublicacao("01/03/2027", null, cal);
+    expect(r!.publicacao).toBe("03/03/2027"); // pula terça (feriado)
+    expect(r!.inicio_prazo).toBe("04/03/2027"); // quinta
+  });
 
-    expect(resultado!.publicacao).toBe(isoParaBr(publicacaoEsperada));
-    expect(resultado!.inicio_prazo).toBe(isoParaBr(inicioPrazoEsperado));
-    // Sanity extra: nenhuma das datas resultantes deve cair dentro do
-    // recesso (20/12 a 20/01) — se a delegação estivesse quebrada e o
-    // helper reimplementasse dias úteis ignorando recesso, isso falharia.
-    const dentroDoRecesso = (br: string) => {
-      const iso = brParaIso(br);
-      const mesDia = iso.slice(5);
-      return mesDia >= "12-20" || mesDia <= "01-20";
-    };
-    expect(dentroDoRecesso(resultado!.publicacao)).toBe(false);
-    expect(dentroDoRecesso(resultado!.inicio_prazo)).toBe(false);
+  it("respeita recesso forense (20/12-20/01) delegando ao motor", () => {
+    // 24/12/2027 = sexta, dentro do recesso. Primeiro útil depois do recesso:
+    // 21/01/2028 (sexta, getUTCDay 5) -> publicação. Início: 24/01/2028
+    // (segunda, getUTCDay 1), pulando o fim de semana 22-23/01.
+    const r = calcularPrazosPublicacao("24/12/2027", null, calendario);
+    expect(r!.publicacao).toBe("21/01/2028");
+    expect(r!.inicio_prazo).toBe("24/01/2028");
   });
 
   it("retorna null quando a disponibilização não é parseável", () => {

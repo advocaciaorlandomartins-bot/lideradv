@@ -79,7 +79,12 @@ function classificar(
 }
 
 function semExpediente(tipo: TipoDia): boolean {
-  return tipo === "fimDeSemana" || tipo === "feriado" || tipo === "recesso";
+  return (
+    tipo === "fimDeSemana" ||
+    tipo === "feriado" ||
+    tipo === "recesso" ||
+    tipo === "desconsiderado"
+  );
 }
 
 export function calcularPrazo(params: {

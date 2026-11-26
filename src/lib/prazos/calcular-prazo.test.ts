@@ -127,6 +127,25 @@ describe("calcularPrazo", () => {
     expect(sabado?.numero).toBeUndefined();
     expect(r.dias.find((d) => d.data === "2027-03-07")?.numero).toBe(6);
   });
+
+  it("prorrogação continua empurrando quando o dia de chegada cai em dia desconsiderado e só para no próximo dia útil", () => {
+    // dia1=01 ... dia5=05(sex, feriado) -> chegada cai no feriado -> empurra
+    // 06(sab, desconsiderado) -> 07(dom, fim de semana) -> 08(seg, útil)
+    const r = calcularPrazo({
+      inicio: "2027-03-01",
+      dias: 5,
+      modo: "corridos",
+      suspenderRecesso: false,
+      diasDesconsiderados: ["2027-03-06"],
+      calendario: [{ data: "2027-03-05", nome: "Feriado teste" }],
+    });
+    expect(r.dataFatal).toBe("2027-03-08");
+    expect(r.motivoProrrogacao).toMatch(/Feriado teste/);
+    expect(r.motivoProrrogacao).toMatch(/06\/03\/2027 \(dia desconsiderado\)/);
+    expect(r.dias.find((d) => d.data === "2027-03-06")?.tipo).toBe(
+      "desconsiderado"
+    );
+  });
 });
 
 describe("calcularLembrete", () => {

@@ -7,6 +7,10 @@ import { criarFeriadoLocal, removerFeriado } from "./feriados-db";
 
 export type FeriadoActionState = { error?: string } | null;
 
+// Mesmo padrão local do projeto (etiquetas-actions, crm-actions etc.).
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Cadastro manual de feriado local (estadual/municipal) pela tela de
  * Configurações. Os nacionais vêm do seed (Task 2) e não são editáveis
@@ -69,13 +73,21 @@ export async function removerFeriadoAction(
   const session = await getSession();
   if (!session || !hasPermission(session, "configuracoes", "editar"))
     return { error: "Sem permissão." };
+  if (typeof id !== "string" || !UUID_RE.test(id))
+    return { error: "ID inválido." };
 
+  let removido: boolean;
   try {
-    await removerFeriado(id);
+    removido = await removerFeriado(id);
   } catch (err) {
     console.error("removerFeriadoAction:", err);
     return { error: "Erro ao remover feriado." };
   }
+  if (!removido)
+    return {
+      error:
+        "Feriado não encontrado ou não removível (só feriados cadastrados manualmente podem ser removidos).",
+    };
 
   revalidatePath("/dashboard/configuracoes");
   return null;

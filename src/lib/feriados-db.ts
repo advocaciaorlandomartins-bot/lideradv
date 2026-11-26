@@ -91,6 +91,16 @@ export async function criarFeriadoLocal(input: {
   return mapFeriado(rows[0]);
 }
 
-export async function removerFeriado(id: string): Promise<void> {
-  await sql`DELETE FROM feriados WHERE id = ${id}::uuid`;
+/**
+ * Remove um feriado cadastrado manualmente. A regra "seed não se remove"
+ * fica no próprio WHERE (não só no botão escondido da tela): tentar apagar
+ * um feriado nacional do seed vira no-op. Devolve true se apagou algo.
+ */
+export async function removerFeriado(id: string): Promise<boolean> {
+  const rows = await sql`
+    DELETE FROM feriados
+    WHERE id = ${id}::uuid AND origem = 'manual'
+    RETURNING id
+  `;
+  return rows.length > 0;
 }

@@ -67,10 +67,22 @@ describe("feriados-db", () => {
     expect(r.origem).toBe("manual");
   });
 
-  it("removerFeriado chama DELETE com o id informado", async () => {
+  it("removerFeriado só apaga origem='manual' (regra no WHERE, não só na tela)", async () => {
+    mockSql.mockResolvedValueOnce([{ id: "abc" }]);
+    expect(await removerFeriado("abc")).toBe(true);
+    const [strings, ...valores] = mockSql.mock.calls.at(-1) as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    expect(strings.join("?")).toMatch(
+      /WHERE id = \?::uuid AND origem = 'manual'/
+    );
+    expect(valores).toEqual(["abc"]);
+  });
+
+  it("removerFeriado devolve false quando nada foi apagado (ex: feriado do seed)", async () => {
     mockSql.mockResolvedValueOnce([]);
-    await removerFeriado("abc");
-    expect(mockSql).toHaveBeenCalled();
+    expect(await removerFeriado("abc")).toBe(false);
   });
 
   it("listarFeriados devolve array mesmo vazio (conta nova, sem migration ainda rodada é um erro de infra, não testado aqui)", async () => {

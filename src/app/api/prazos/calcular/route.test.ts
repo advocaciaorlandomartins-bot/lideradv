@@ -64,4 +64,30 @@ describe("POST /api/prazos/calcular", () => {
     const res = await POST(req);
     expect(res.status).toBe(400);
   });
+
+  it.each([
+    ["inicio com mês 13", { inicio: "2027-13-45", dias: 5 }],
+    ["inicio 30/02", { inicio: "2027-02-30", dias: 5 }],
+    ["dias acima de 3650", { inicio: "2027-03-01", dias: 3651 }],
+  ])("recusa %s", async (_nome, extra) => {
+    const req = new Request("http://x/api/prazos/calcular", {
+      method: "POST",
+      body: JSON.stringify({ modo: "uteis", ...extra }),
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(400);
+  });
+
+  it("aceita dias exatamente no teto (3650)", async () => {
+    const req = new Request("http://x/api/prazos/calcular", {
+      method: "POST",
+      body: JSON.stringify({
+        inicio: "2027-03-01",
+        dias: 3650,
+        modo: "corridos",
+      }),
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+  });
 });

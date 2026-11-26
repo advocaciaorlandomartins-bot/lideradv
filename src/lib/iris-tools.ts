@@ -9,7 +9,11 @@ import { getColaboradorIdForUser } from "./usuarios-db";
 import { podeAcessarCliente } from "./acesso";
 import { getTipoConfig } from "./controles-types";
 import { escritorioConfigTag } from "./escritorio-db";
-import { calcularPrazo } from "./prazos/calcular-prazo";
+import {
+  calcularPrazo,
+  DIAS_MAXIMOS_PRAZO,
+  ehDataIsoValida,
+} from "./prazos/calcular-prazo";
 import { getCalendario } from "./feriados-db";
 import type { SessionUser } from "./session";
 
@@ -847,7 +851,7 @@ export const IRIS_TOOLS: Anthropic.Tool[] = [
   {
     name: "calcular_e_criar_prazo",
     description:
-      "Cria um Prazo Processual (Controles, tipo='prazos') com a data-limite (prazo_interno) SEMPRE calculada pelo motor de contagem de prazos (dias úteis ou corridos, feriados cadastrados, recesso forense 20/12-20/01) — nunca aceita a data-limite já pronta/inventada pelo modelo. Informe inicio (a data do evento que dispara a contagem, ex: data da intimação/publicação, NÃO a data final), dias e modo; a ferramenta calcula e grava o prazo_interno sozinha, igual ao painel 'Calcular prazo fatal' que aparece na tela de Controles. Use esta ferramenta — e não criar_controle — sempre que o usuário descrever o prazo como 'N dias úteis/corridos a partir de X' em vez de já dar a data final pronta; se ele já disser a data-limite final exata, sem precisar de nenhuma contagem, use criar_controle (tipo=prazos) normalmente.",
+      "Cria um Prazo Processual (Controles, tipo='prazos') com a data-limite (gravada em data_evento, a data do prazo) SEMPRE calculada pelo motor de contagem de prazos (dias úteis ou corridos, feriados cadastrados, recesso forense 20/12-20/01) — nunca aceita a data-limite já pronta/inventada pelo modelo. Informe inicio (a data do evento que dispara a contagem, ex: data da intimação/publicação, NÃO a data final), dias e modo; a ferramenta calcula e grava a data-limite sozinha, igual ao painel 'Calcular prazo fatal' que aparece na tela de Controles. Use esta ferramenta — e não criar_controle — sempre que o usuário descrever o prazo como 'N dias úteis/corridos a partir de X' em vez de já dar a data final pronta; se ele já disser a data-limite final exata, sem precisar de nenhuma contagem, use criar_controle (tipo=prazos) normalmente.",
     input_schema: {
       type: "object",
       properties: {
@@ -3122,15 +3126,16 @@ async function executarFerramentaIrisInterno(
 
       if (
         !clienteBuscaPrazo ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(inicioPrazo) ||
+        !ehDataIsoValida(inicioPrazo) ||
         !Number.isInteger(diasPrazo) ||
         diasPrazo < 0 ||
+        diasPrazo > DIAS_MAXIMOS_PRAZO ||
         (modoPrazoInput !== "uteis" && modoPrazoInput !== "corridos") ||
         !descricaoPrazo
       ) {
         return JSON.stringify({
           ok: false,
-          erro: "Informe cliente_busca, inicio (YYYY-MM-DD, a data do evento que dispara a contagem), dias (inteiro >= 0), modo ('uteis' ou 'corridos') e descricao.",
+          erro: `Informe cliente_busca, inicio (YYYY-MM-DD, data válida do evento que dispara a contagem), dias (inteiro entre 0 e ${DIAS_MAXIMOS_PRAZO}), modo ('uteis' ou 'corridos') e descricao.`,
         });
       }
       const modoPrazo: "uteis" | "corridos" = modoPrazoInput;
@@ -3199,31 +3204,12 @@ async function executarFerramentaIrisInterno(
       const suspenderRecessoPrazo =
         String(input.suspender_recesso ?? "true").trim() !== "false";
 
-      // Mesma proteção contra duplicata que criar_controle já tem pra
-      // prazos: sem isso, pedir a mesma coisa duas vezes criava controle
-      // repetido.
-      const duplicataPrazo = await sql`
-        SELECT id FROM controles
-        WHERE cliente_id = ${clienteIdPrazo}::uuid AND tipo = 'prazos'
-          AND data_evento = ${inicioPrazo}::date
-          AND (status IS NULL OR status != 'cancelado')
-        LIMIT 1
-      `;
-      if (duplicataPrazo.length > 0) {
-        return JSON.stringify({
-          ok: false,
-          erro: `Já existe um controle "${getTipoConfig("prazos").label}" pra ${clienteNomePrazo} com início nessa data (${inicioPrazo}). Não crie duplicado — se for outra informação, atualize o controle existente pela tela.`,
-          duplicataDetectada: true,
-        });
-      }
-
-      // REGRA MAIS IMPORTANTE DESTA FERRAMENTA: a data-limite (prazo_interno)
-      // nunca vem de um campo digitado pelo modelo — o input_schema desta
-      // ferramenta nem tem um campo de data final. Ela é SEMPRE derivada
-      // aqui, chamando o mesmo motor puro (calcularPrazo) usado pelo painel
-      // manual "Calcular prazo fatal" em Controles, com os insumos de
-      // contagem (inicio/dias/modo/suspender_recesso) — nunca com uma data
-      // pronta.
+      // REGRA MAIS IMPORTANTE DESTA FERRAMENTA: a data-limite nunca vem de
+      // um campo digitado pelo modelo — o input_schema desta ferramenta nem
+      // tem um campo de data final. Ela é SEMPRE derivada aqui, chamando o
+      // mesmo motor puro (calcularPrazo) usado pelo painel manual "Calcular
+      // prazo fatal" em Controles, com os insumos de contagem
+      // (inicio/dias/modo/suspender_recesso) — nunca com uma data pronta.
       const calendarioPrazo = await getCalendario();
       const resultadoPrazo = calcularPrazo({
         inicio: inicioPrazo,
@@ -3232,6 +3218,31 @@ async function executarFerramentaIrisInterno(
         suspenderRecesso: suspenderRecessoPrazo,
         calendario: calendarioPrazo,
       });
+      // Em controles tipo='prazos', data_evento É a data-limite que o resto
+      // do sistema lê (controladoria-db lê data_evento AS prazo_final, a tela
+      // colore urgência por data_evento, criar_controle grava o prazo ali).
+      // prazo_interno é uma meta interna separada — fica NULL aqui, igual a
+      // um prazo criado por criar_controle sem prazo_interno informado. O
+      // `inicio` original fica registrado em dados.calculo.
+      const dataEventoPrazo = resultadoPrazo.dataFatal;
+
+      // Mesma proteção contra duplicata que criar_controle já tem pra
+      // prazos (mesmo cliente + tipo + data_evento): sem isso, pedir a mesma
+      // coisa duas vezes criava controle repetido.
+      const duplicataPrazo = await sql`
+        SELECT id FROM controles
+        WHERE cliente_id = ${clienteIdPrazo}::uuid AND tipo = 'prazos'
+          AND data_evento = ${dataEventoPrazo}::date
+          AND (status IS NULL OR status != 'cancelado')
+        LIMIT 1
+      `;
+      if (duplicataPrazo.length > 0) {
+        return JSON.stringify({
+          ok: false,
+          erro: `Já existe um controle "${getTipoConfig("prazos").label}" pra ${clienteNomePrazo} com prazo-limite nessa data (${dataEventoPrazo}). Não crie duplicado — se for outra informação, atualize o controle existente pela tela.`,
+          duplicataDetectada: true,
+        });
+      }
 
       let novoIdPrazo: string;
       try {
@@ -3245,7 +3256,7 @@ async function executarFerramentaIrisInterno(
         });
         const rows = await sql`
           INSERT INTO controles (tipo, data_evento, prazo_interno, descricao, prioridade, fatal, cliente_id, processo_id, responsavel_id, tipo_demanda, observacoes, dados)
-          VALUES ('prazos', ${inicioPrazo}::date, ${resultadoPrazo.dataFatal}::date,
+          VALUES ('prazos', ${dataEventoPrazo}::date, NULL,
                   ${descricaoPrazo}, ${prioridadePrazo}, ${fatalPrazo},
                   ${clienteIdPrazo}::uuid, ${processoIdPrazo}::uuid, ${session.id}::uuid, ${tipoDemandaPrazo}, ${observacoesPrazo}, ${dadosPrazo}::jsonb)
           RETURNING id::text
@@ -3262,9 +3273,11 @@ async function executarFerramentaIrisInterno(
       if (fatalPrazo) {
         try {
           const { alertarPrazoFatalNovo } = await import("./resumo-diario");
+          // Mesma fonte que criar_controle usa no alerta: o data_evento
+          // gravado (que em prazos é a data-limite).
           await alertarPrazoFatalNovo(
             descricaoPrazo,
-            resultadoPrazo.dataFatal,
+            dataEventoPrazo,
             clienteNomePrazo
           );
         } catch (e) {
@@ -3277,7 +3290,7 @@ async function executarFerramentaIrisInterno(
         mensagem: `Prazo "${descricaoPrazo}" criado pra ${clienteNomePrazo}${processoIdPrazo ? " (processo vinculado)" : ""} — prazo-limite calculado: ${resultadoPrazo.dataFatal}.${resultadoPrazo.motivoProrrogacao ? ` ${resultadoPrazo.motivoProrrogacao}` : ""}`,
         controle_id: novoIdPrazo,
         cliente_id: clienteIdPrazo,
-        prazo_interno: resultadoPrazo.dataFatal,
+        data_evento: dataEventoPrazo,
         avisos: resultadoPrazo.avisos,
       });
     }

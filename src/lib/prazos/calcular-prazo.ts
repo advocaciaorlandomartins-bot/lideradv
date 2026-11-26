@@ -181,3 +181,21 @@ export function calcularLembrete(
   }
   return { dataLembrete: atual };
 }
+
+// Teto de `dias` aceito na borda (rota/ferramenta da Íris) antes de chamar o
+// motor: 10 anos é muito acima de qualquer prazo processual real e evita
+// que um valor absurdo faça o laço de contagem rodar por muito tempo.
+export const DIAS_MAXIMOS_PRAZO = 3650;
+
+// Valida yyyy-mm-dd E que a data existe no calendário: a regex sozinha
+// aceita "2027-13-45" ou "2027-02-30".
+export function ehDataIsoValida(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [ano, mes, dia] = iso.split("-").map(Number);
+  const d = new Date(Date.UTC(ano, mes - 1, dia));
+  return (
+    d.getUTCFullYear() === ano &&
+    d.getUTCMonth() === mes - 1 &&
+    d.getUTCDate() === dia
+  );
+}

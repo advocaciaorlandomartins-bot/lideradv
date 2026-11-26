@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { getCalendario } from "@/lib/feriados-db";
-import { calcularPrazo } from "@/lib/prazos/calcular-prazo";
+import {
+  calcularPrazo,
+  DIAS_MAXIMOS_PRAZO,
+  ehDataIsoValida,
+} from "@/lib/prazos/calcular-prazo";
 
 /**
  * Calculadora de prazo fatal (painel "Calcular prazo" em Controles e
@@ -29,17 +33,19 @@ export async function POST(req: Request) {
   }
 
   const inicio = String(body.inicio ?? "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio)) {
+  if (!ehDataIsoValida(inicio)) {
     return NextResponse.json(
-      { erro: "Informe inicio no formato YYYY-MM-DD." },
+      { erro: "Informe inicio no formato YYYY-MM-DD (data válida)." },
       { status: 400 }
     );
   }
 
   const dias = Number(body.dias);
-  if (!Number.isInteger(dias) || dias < 0) {
+  if (!Number.isInteger(dias) || dias < 0 || dias > DIAS_MAXIMOS_PRAZO) {
     return NextResponse.json(
-      { erro: "Informe dias como inteiro não negativo." },
+      {
+        erro: `Informe dias como inteiro entre 0 e ${DIAS_MAXIMOS_PRAZO}.`,
+      },
       { status: 400 }
     );
   }

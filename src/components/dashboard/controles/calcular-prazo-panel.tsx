@@ -23,13 +23,15 @@ function formatarCurto(iso: string): string {
 }
 
 interface Props {
-  // Escreve o dataFatal calculado direto no estado de Prazo Interno do
-  // formulário pai (setPrazoInterno) — ver controle-form.tsx.
+  // Escreve o dataFatal calculado direto no estado de Data (data_evento) do
+  // formulário pai (setDataEvento) — em tipo='prazos', data_evento é a
+  // data-limite; prazo_interno é só uma meta interna separada. Ver
+  // controle-form.tsx.
   onAplicar: (dataFatal: string) => void;
 }
 
 /**
- * Painel "Calcular prazo fatal" — fica dentro do bloco Prazo Interno de
+ * Painel "Calcular prazo fatal" — fica dentro do bloco Data de
  * ControleForm, só quando tipo === "prazos". Chama a API server-side
  * (/api/prazos/calcular) em vez de importar calcularPrazo/getCalendario
  * direto porque este é um client component e getCalendario lê o banco.
@@ -177,7 +179,7 @@ export default function CalcularPrazoPanel({ onAplicar }: Props) {
               onClick={() => onAplicar(resultado.dataFatal)}
               className="h-8 rounded-lg border border-primary px-3 font-body text-xs font-semibold text-primary hover:bg-primary/10"
             >
-              Aplicar em Prazo Interno
+              Aplicar como data do prazo
             </button>
             <button
               type="button"

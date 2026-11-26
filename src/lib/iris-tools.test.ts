@@ -59,9 +59,9 @@ describe("executarFerramentaIris — calcular_e_criar_prazo", () => {
     );
     const parsed = JSON.parse(result);
 
-    // A asserção central da Task 4: o prazo_interno devolvido tem que ser
-    // EXATAMENTE o que calcularPrazo (o motor determinístico) calcula pro
-    // mesmo input — nunca um valor inventado pelo modelo/handler.
+    // A asserção central: a data-limite gravada tem que ser EXATAMENTE o
+    // que calcularPrazo (o motor determinístico) calcula pro mesmo input —
+    // nunca um valor inventado pelo modelo/handler.
     const esperado = calcularPrazo({
       inicio: "2027-03-01",
       dias: 5,
@@ -71,9 +71,80 @@ describe("executarFerramentaIris — calcular_e_criar_prazo", () => {
     });
 
     expect(parsed.ok).toBe(true);
-    expect(parsed.prazo_interno).toBe(esperado.dataFatal);
+    expect(parsed.data_evento).toBe(esperado.dataFatal);
     expect(parsed.controle_id).toBe("ctrl1");
     expect(parsed.cliente_id).toBe("cli1");
+
+    // E vai pra coluna CERTA: em tipo='prazos', data_evento é a data-limite
+    // que o resto do sistema lê; prazo_interno (meta interna) fica NULL.
+    const [insertStrings, ...insertValores] = mockSql.mock.calls[3] as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    const insertSql = insertStrings.join("?");
+    expect(insertSql).toMatch(
+      /INSERT INTO controles \(tipo, data_evento, prazo_interno,/
+    );
+    expect(insertSql).toMatch(/VALUES \('prazos', \?::date, NULL,/);
+    expect(insertValores[0]).toBe(esperado.dataFatal);
+    expect(insertValores).not.toContain("2027-03-01");
+  });
+
+  it("detecta duplicata pela data-limite calculada (data_evento), igual criar_controle", async () => {
+    mockGetCalendario.mockResolvedValueOnce([]);
+    mockSql
+      .mockResolvedValueOnce([{ id: "cli1", name: "Maria Silva" }])
+      .mockResolvedValueOnce([{ x: 1 }])
+      .mockResolvedValueOnce([{ id: "existente" }]); // duplicata encontrada
+
+    const result = await executarFerramentaIris(
+      fakeSession(),
+      "calcular_e_criar_prazo",
+      {
+        cliente_busca: "Maria",
+        inicio: "2027-03-01",
+        dias: "5",
+        modo: "uteis",
+        suspender_recesso: "false",
+        descricao: "Prazo para recurso",
+      }
+    );
+    const parsed = JSON.parse(result);
+    const esperado = calcularPrazo({
+      inicio: "2027-03-01",
+      dias: 5,
+      modo: "uteis",
+      suspenderRecesso: false,
+      calendario: [],
+    });
+
+    expect(parsed.ok).toBe(false);
+    expect(parsed.duplicataDetectada).toBe(true);
+    const [, ...dupValores] = mockSql.mock.calls[2] as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    expect(dupValores).toContain(esperado.dataFatal);
+    expect(mockSql).toHaveBeenCalledTimes(3); // não chegou a inserir
+  });
+
+  it.each([
+    ["inicio impossível (mês 13)", { inicio: "2027-13-45", dias: "5" }],
+    ["inicio impossível (30/02)", { inicio: "2027-02-30", dias: "5" }],
+    ["dias acima do teto de 3650", { inicio: "2027-03-01", dias: "3651" }],
+  ])("rejeita %s sem tocar no banco", async (_nome, extra) => {
+    const result = await executarFerramentaIris(
+      fakeSession(),
+      "calcular_e_criar_prazo",
+      {
+        cliente_busca: "Maria",
+        modo: "uteis",
+        descricao: "Prazo para recurso",
+        ...extra,
+      }
+    );
+    expect(JSON.parse(result).ok).toBe(false);
+    expect(mockSql).not.toHaveBeenCalled();
   });
 
   it("calcular_e_criar_prazo com conta sem nenhum feriado cadastrado ainda calcula e avisa, nunca trava", async () => {
@@ -140,7 +211,12 @@ describe("executarFerramentaIris — calcular_e_criar_prazo", () => {
       calendario: [],
     });
 
-    expect(parsed.prazo_interno).toBe(esperado.dataFatal);
-    expect(parsed.prazo_interno).not.toBe("1999-01-01");
+    expect(parsed.data_evento).toBe(esperado.dataFatal);
+    expect(parsed.data_evento).not.toBe("1999-01-01");
+    const [, ...insertValores] = mockSql.mock.calls[3] as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    expect(insertValores).not.toContain("1999-01-01");
   });
 });

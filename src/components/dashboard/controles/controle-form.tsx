@@ -497,17 +497,37 @@ export default function ControleForm({
           {/* Data */}
           <div className={hasHora || isImplantadosData ? "" : "sm:col-span-2"}>
             <label className={labelCls}>{tipoConfig.col_data}</label>
-            <input
-              type="date"
-              name="data_evento"
-              value={dataEvento}
-              onChange={(e) => setDataEvento(e.target.value)}
-              className={`${inputCls} ${dataPassada ? "border-amber-400" : ""}`}
-            />
+            <div className="flex gap-2">
+              <input
+                type="date"
+                name="data_evento"
+                value={dataEvento}
+                onChange={(e) => setDataEvento(e.target.value)}
+                className={`${inputCls} min-w-0 flex-1 ${dataPassada ? "border-amber-400" : ""}`}
+              />
+              {/* Em tipo='prazos', data_evento É a data-limite que o resto do
+                  sistema lê (urgência, controladoria, alertas) — por isso a
+                  calculadora aplica aqui, não em Prazo Interno. */}
+              {tipo === "prazos" && (
+                <button
+                  type="button"
+                  onClick={() => setMostrarCalculadoraPrazo((v) => !v)}
+                  title="Calcular prazo fatal a partir de dias úteis/corridos, feriados e recesso"
+                  className="shrink-0 h-10 rounded-lg border border-border px-3 font-body text-xs font-semibold text-fg hover:border-primary hover:text-primary transition-colors"
+                >
+                  Calcular prazo fatal
+                </button>
+              )}
+            </div>
             {dataPassada && (
               <p className="mt-1 font-body text-xs text-amber-600">
                 Data no passado — este controle será registrado como vencido.
               </p>
+            )}
+            {tipo === "prazos" && mostrarCalculadoraPrazo && (
+              <div className="mt-3">
+                <CalcularPrazoPanel onAplicar={setDataEvento} />
+              </div>
             )}
           </div>
 
@@ -552,22 +572,7 @@ export default function ControleForm({
               >
                 {isDCB ? "−15 dias" : "+2 dias"}
               </button>
-              {tipo === "prazos" && (
-                <button
-                  type="button"
-                  onClick={() => setMostrarCalculadoraPrazo((v) => !v)}
-                  title="Calcular prazo fatal a partir de dias úteis/corridos, feriados e recesso"
-                  className="shrink-0 h-10 rounded-lg border border-border px-3 font-body text-xs font-semibold text-fg hover:border-primary hover:text-primary transition-colors"
-                >
-                  Calcular prazo fatal
-                </button>
-              )}
             </div>
-            {tipo === "prazos" && mostrarCalculadoraPrazo && (
-              <div className="mt-3">
-                <CalcularPrazoPanel onAplicar={setPrazoInterno} />
-              </div>
-            )}
           </div>
 
           {/* ── Campos exclusivos: Benefícios Implantados ── */}

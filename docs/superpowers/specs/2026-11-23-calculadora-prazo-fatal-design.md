@@ -176,14 +176,31 @@ a chegar na data certa, não cria um segundo mecanismo de alerta.
 "Ver contagem": calendário com cada dia numerado, clique desconsidera/
 reconsidera, recalcula ao vivo.
 
-### Publicação → prazo (finalmente persiste)
+### Publicação → prazo (correção de recon: já persiste hoje)
 
-Ao criar um `controle` a partir de uma publicação (`publicacao_id` já
-existe como FK): preencher `inicio` automaticamente via
-disponibilização → publicação → início (mesma regra de
-`calcularPrazos` hoje, migrada pro motor novo), usuário só informa os
-dias. `publicacoes-datas.ts` é removido, `publicacoes-content.tsx`
-passa a chamar o motor novo só para exibição (sem duplicar lógica).
+Achado novo (não visto no levantamento original): a criação automática
+**já existe e já está em produção** —
+`CriarPrazoResumoButton` (`src/app/dashboard/publicacoes/[id]/criar-prazo-resumo-button.tsx`)
+chama `criarControleComResponsavelDoProcessoAction`
+(`src/lib/controles-actions.ts:478`) e cria o `controle` de verdade
+sempre que a publicação já tem cliente+processo identificados (sem
+isso, cai num link pro formulário manual pré-preenchido). Não é uma
+feature nova pra construir — é código que já roda.
+
+O que falta de fato: tanto `src/app/dashboard/publicacoes/[id]/page.tsx:76`
+quanto `publicacoes-content.tsx:52` calculam a data que alimenta esse
+botão (`prazos.inicio_prazo`/`prazos.prazo_final`) via `calcularPrazos`
+— o motor antigo, só com os 8 feriados fixos, sem recesso, sem
+calendário por escritório. Troca de motor: os dois call sites passam a
+chamar `calcularPrazo` novo com o calendário real da conta
+(`getCalendario()`), a mesma regra disponibilização→publicação→início
+(cada etapa é 1 dia útil, migrada pro motor novo), suspensão de recesso
+ativada por padrão. `publicacoes-datas.ts` é removido depois da troca.
+Como a criação automática já está ativa, essa troca pode mudar a data
+que chega pronta no botão "Criar prazo" de publicações já existentes —
+é exatamente o ponto do checkpoint abaixo, só que o que se decide não é
+"ligar ou não a automação" (já está ligada), é "trocar o motor de data
+que a alimenta".
 
 ### Íris
 
@@ -199,8 +216,11 @@ própria, cria o `controle` do mesmo jeito que o fluxo manual cria.
 - A lista final de feriados do perfil "Justiça Federal" antes de
   qualquer escritório poder ativá-lo.
 - A regra de início de prazo a partir de publicação (disponibilização →
-  publicação → início no próximo dia útil) — confirmar antes de ligar
-  isso à criação automática de `controle`.
+  publicação → início no próximo dia útil) — confirmar antes de trocar
+  o motor de data que alimenta o botão "Criar prazo" já existente nas
+  publicações (a criação automática em si já está em produção, ver
+  achado na seção "Publicação → prazo" acima; o que pede confirmação é
+  a regra de contagem que passa a decidir a data).
 
 ## O que fica pro builder decidir
 
@@ -209,3 +229,24 @@ própria, cria o `controle` do mesmo jeito que o fluxo manual cria.
 - Onde exatamente na tela de criação/edição de `controle` o botão entra.
 - Formato exato da seed de feriados 2026–2030 (uma migration por ano ou
   uma só com todas).
+
+## Perfil "Justiça Federal" — lista proposta (não seedada, aguardando aprovação)
+
+A Task 2 seeda só os 8 feriados nacionais fixos já em produção hoje em
+`publicacoes-datas.ts` (`FERIADOS_FIXOS`). As datas abaixo são as que um
+perfil "Justiça Federal" plausivelmente precisaria, mas nenhuma delas é
+seedada nem fica acessível por nenhuma tela ou tool enquanto Orlando não
+aprovar a lista explicitamente (ver "O que fica pro Orlando confirmar"
+acima) — isto é só o parking lot documentado do Checkpoint B:
+
+- **Carnaval** (segunda e terça) — móvel, depende da Páscoa daquele ano.
+- **Quinta e Sexta-feira Santa** — móveis, idem.
+- **Corpus Christi** — móvel, idem.
+
+Nenhuma dessas datas é fixa por mês/dia como as 8 nacionais: cada ano
+exige calcular ou buscar a data certa (ex: via algoritmo de Páscoa ou
+tabela anual oficial do CNJ/TRF) antes de inserir qualquer linha em
+`feriados`. Até essa aprovação, a tabela `feriados` não tem nenhuma linha
+`abrangencia='federal'`, e nenhum código lê esta lista — ela existe apenas
+como registro da investigação, para quando Orlando decidir ativar o
+perfil.

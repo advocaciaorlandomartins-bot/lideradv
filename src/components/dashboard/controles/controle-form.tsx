@@ -22,6 +22,7 @@ import {
 import type { CargaColaborador } from "@/lib/controladoria-db";
 import ChecklistManager from "@/components/dashboard/controladoria/checklist-manager";
 import TimesheetHistory from "@/components/dashboard/controladoria/timesheet-history";
+import CalcularPrazoPanel from "@/components/dashboard/controles/calcular-prazo-panel";
 
 /**
  * Seletor de responsável rico — um <select> nativo só cabe uma linha de
@@ -256,6 +257,7 @@ export default function ControleForm({
   const [prazoInterno, setPrazoInterno] = useState(
     controle?.prazo_interno ?? ""
   );
+  const [mostrarCalculadoraPrazo, setMostrarCalculadoraPrazo] = useState(false);
   // toISOString() pega a data em UTC — entre 21h e 23h59 em Brasília um
   // prazo cadastrado pra HOJE já aparecia marcado como "data já passou"
   // nesse aviso, horas antes do real. Mesmo bug já corrigido em outras
@@ -495,17 +497,37 @@ export default function ControleForm({
           {/* Data */}
           <div className={hasHora || isImplantadosData ? "" : "sm:col-span-2"}>
             <label className={labelCls}>{tipoConfig.col_data}</label>
-            <input
-              type="date"
-              name="data_evento"
-              value={dataEvento}
-              onChange={(e) => setDataEvento(e.target.value)}
-              className={`${inputCls} ${dataPassada ? "border-amber-400" : ""}`}
-            />
+            <div className="flex gap-2">
+              <input
+                type="date"
+                name="data_evento"
+                value={dataEvento}
+                onChange={(e) => setDataEvento(e.target.value)}
+                className={`${inputCls} min-w-0 flex-1 ${dataPassada ? "border-amber-400" : ""}`}
+              />
+              {/* Em tipo='prazos', data_evento É a data-limite que o resto do
+                  sistema lê (urgência, controladoria, alertas) — por isso a
+                  calculadora aplica aqui, não em Prazo Interno. */}
+              {tipo === "prazos" && (
+                <button
+                  type="button"
+                  onClick={() => setMostrarCalculadoraPrazo((v) => !v)}
+                  title="Calcular prazo fatal a partir de dias úteis/corridos, feriados e recesso"
+                  className="shrink-0 h-10 rounded-lg border border-border px-3 font-body text-xs font-semibold text-fg hover:border-primary hover:text-primary transition-colors"
+                >
+                  Calcular prazo fatal
+                </button>
+              )}
+            </div>
             {dataPassada && (
               <p className="mt-1 font-body text-xs text-amber-600">
                 Data no passado — este controle será registrado como vencido.
               </p>
+            )}
+            {tipo === "prazos" && mostrarCalculadoraPrazo && (
+              <div className="mt-3">
+                <CalcularPrazoPanel onAplicar={setDataEvento} />
+              </div>
             )}
           </div>
 

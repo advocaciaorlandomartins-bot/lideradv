@@ -3,6 +3,7 @@ import { getAllPublicacoes, getAllOabs } from "@/lib/publicacoes-db";
 import PublicacoesContent from "@/components/dashboard/publicacoes/publicacoes-content";
 import { getSession } from "@/lib/session";
 import { hasPermission } from "@/lib/permissoes";
+import { getCalendario } from "@/lib/feriados-db";
 
 export const metadata = { title: "Publicações — LiderAdv" };
 export const dynamic = "force-dynamic";
@@ -11,9 +12,10 @@ export default async function PublicacoesPage() {
   const session = await getSession();
   if (!session || !hasPermission(session, "publicacoes", "ver")) notFound();
 
-  const [publicacoes, oabs] = await Promise.all([
+  const [publicacoes, oabs, calendario] = await Promise.all([
     getAllPublicacoes(),
     getAllOabs(),
+    getCalendario(),
   ]);
   const naoLidas = publicacoes.filter((p) => p.status === "nao_lida").length;
 
@@ -35,7 +37,11 @@ export default async function PublicacoesPage() {
         </div>
       </div>
 
-      <PublicacoesContent publicacoes={publicacoes} oabs={oabs} />
+      <PublicacoesContent
+        publicacoes={publicacoes}
+        oabs={oabs}
+        calendario={calendario}
+      />
     </div>
   );
 }

@@ -4,11 +4,18 @@ import { useState } from "react";
 import ConfigForm from "./config-form";
 import MensagensSection from "./mensagens-section";
 import AgentesIaSection from "./agentes-ia-section";
-import { CogIcon, BellIcon, PauseCircleIcon } from "@/components/icons";
+import FeriadosTab from "./feriados-tab";
+import {
+  CogIcon,
+  BellIcon,
+  PauseCircleIcon,
+  CalendarIcon,
+} from "@/components/icons";
 import type { EscritorioConfig } from "@/lib/escritorio-db";
 import type { MensagensConfig } from "@/config/mensagens";
+import type { Feriado } from "@/lib/feriados-db";
 
-type Tab = "escritorio" | "mensagens" | "agentes";
+type Tab = "escritorio" | "mensagens" | "agentes" | "feriados";
 
 interface TabMeta {
   key: Tab;
@@ -21,6 +28,7 @@ interface Props {
   config: EscritorioConfig;
   mensagensConfig: MensagensConfig;
   agentesAtivos: boolean;
+  feriados: Feriado[];
 }
 
 const TABS: TabMeta[] = [
@@ -42,12 +50,19 @@ const TABS: TabMeta[] = [
     description: "Interruptor de emergência",
     icon: PauseCircleIcon,
   },
+  {
+    key: "feriados",
+    label: "Feriados",
+    description: "Feriados locais (estadual/municipal)",
+    icon: CalendarIcon,
+  },
 ];
 
 export default function ConfigTabs({
   config,
   mensagensConfig,
   agentesAtivos,
+  feriados,
 }: Props) {
   const [tab, setTab] = useState<Tab>("escritorio");
 
@@ -121,6 +136,7 @@ export default function ConfigTabs({
           {tab === "agentes" && (
             <AgentesIaSection ativoInicial={agentesAtivos} />
           )}
+          {tab === "feriados" && <FeriadosTab feriados={feriados} />}
         </div>
       </div>
     </div>

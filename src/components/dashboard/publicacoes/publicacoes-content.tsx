@@ -4,7 +4,7 @@ import { useState, useTransition, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { Publicacao, OabMonitorada } from "@/lib/publicacoes-db";
-import { calcularPrazos } from "@/lib/publicacoes-datas";
+import { calcularPrazosPublicacao } from "@/lib/publicacoes-prazos";
 import {
   marcarComoTratadaAction,
   marcarComoNaoLidaAction,
@@ -46,10 +46,15 @@ function labelProcesso(processo: string): string {
 
 function calcDiasRestantes(
   disponibilizacao: string,
-  prazoDias: number | null
+  prazoDias: number | null,
+  calendario: { data: string; nome: string }[]
 ): number | null {
   if (prazoDias == null) return null;
-  const prazos = calcularPrazos(disponibilizacao, prazoDias);
+  const prazos = calcularPrazosPublicacao(
+    disponibilizacao,
+    prazoDias,
+    calendario
+  );
   if (!prazos?.prazo_final) return null;
   const [dd, mm, yyyy] = prazos.prazo_final.split("/").map(Number);
   const prazoFinal = new Date(yyyy, mm - 1, dd);
@@ -108,7 +113,13 @@ function PrazoBadge({ dias }: { dias: number }) {
 
 // ── Card de publicação ────────────────────────────────────────────────────────
 
-function PublicacaoCard({ pub }: { pub: Publicacao }) {
+function PublicacaoCard({
+  pub,
+  calendario,
+}: {
+  pub: Publicacao;
+  calendario: { data: string; nome: string }[];
+}) {
   const [isPending, startTransition] = useTransition();
   const [action, setAction] = useState<string | null>(null);
   const loading = isPending && action !== null;
@@ -117,7 +128,7 @@ function PublicacaoCard({ pub }: { pub: Publicacao }) {
   const ri = pub.resumo_ia;
   const diasRestantes =
     ri?.prazo_dias != null
-      ? calcDiasRestantes(pub.disponibilizacao, ri.prazo_dias)
+      ? calcDiasRestantes(pub.disponibilizacao, ri.prazo_dias, calendario)
       : null;
   const snippet = ri?.texto ?? pub.conteudo?.slice(0, 200) ?? null;
 
@@ -282,9 +293,11 @@ function PublicacaoCard({ pub }: { pub: Publicacao }) {
 function ListaPublicacoes({
   publicacoes,
   emptyMsg,
+  calendario,
 }: {
   publicacoes: Publicacao[];
   emptyMsg: string;
+  calendario: { data: string; nome: string }[];
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -315,7 +328,7 @@ function ListaPublicacoes({
         <>
           <div className="space-y-2">
             {slice.map((pub) => (
-              <PublicacaoCard key={pub.id} pub={pub} />
+              <PublicacaoCard key={pub.id} pub={pub} calendario={calendario} />
             ))}
           </div>
           {(totalPages > 1 || publicacoes.length > 10) && (
@@ -402,9 +415,11 @@ function ListaPublicacoes({
 function PainelPublicacoes({
   publicacoes,
   emptyMsg,
+  calendario,
 }: {
   publicacoes: Publicacao[];
   emptyMsg: string;
+  calendario: { data: string; nome: string }[];
 }) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
@@ -501,7 +516,11 @@ function PainelPublicacoes({
 
       <div>
         {selected ? (
-          <PublicacaoCard key={selected.id} pub={selected} />
+          <PublicacaoCard
+            key={selected.id}
+            pub={selected}
+            calendario={calendario}
+          />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border py-16 text-center">
             <p className="font-body text-sm text-muted">
@@ -524,7 +543,13 @@ function PainelPublicacoes({
 
 // ── Tab: Automática ───────────────────────────────────────────────────────────
 
-function TabAutomatica({ publicacoes }: { publicacoes: Publicacao[] }) {
+function TabAutomatica({
+  publicacoes,
+  calendario,
+}: {
+  publicacoes: Publicacao[];
+  calendario: { data: string; nome: string }[];
+}) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("nao_lida");
   const [search, setSearch] = useState("");
   // Filtros por tribunal/tipo — pedido explícito do Orlando após comparar
@@ -724,6 +749,7 @@ function TabAutomatica({ publicacoes }: { publicacoes: Publicacao[] }) {
               ? "Nenhuma publicação não lida."
               : "Nenhuma publicação tratada ainda."
           }
+          calendario={calendario}
         />
       ) : (
         <ListaPublicacoes
@@ -733,6 +759,7 @@ function TabAutomatica({ publicacoes }: { publicacoes: Publicacao[] }) {
               ? "Nenhuma publicação não lida."
               : "Nenhuma publicação tratada ainda."
           }
+          calendario={calendario}
         />
       )}
     </div>
@@ -754,7 +781,13 @@ const TIPOS_PUBLICACAO = [
   "Outro",
 ];
 
-function TabManual({ publicacoes }: { publicacoes: Publicacao[] }) {
+function TabManual({
+  publicacoes,
+  calendario,
+}: {
+  publicacoes: Publicacao[];
+  calendario: { data: string; nome: string }[];
+}) {
   const [search, setSearch] = useState("");
   const [buscou, setBuscou] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -1013,6 +1046,7 @@ function TabManual({ publicacoes }: { publicacoes: Publicacao[] }) {
           <ListaPublicacoes
             publicacoes={resultados}
             emptyMsg={`Nenhuma publicação encontrada para "${search}".`}
+            calendario={calendario}
           />
         </>
       )}
@@ -1638,9 +1672,11 @@ function TabStatus({
 export default function PublicacoesContent({
   publicacoes,
   oabs,
+  calendario,
 }: {
   publicacoes: Publicacao[];
   oabs: OabMonitorada[];
+  calendario: { data: string; nome: string }[];
 }) {
   const [tab, setTab] = useState<Tab>("automatica");
   const naoLidas = publicacoes.filter((p) => p.status === "nao_lida").length;
@@ -1687,8 +1723,12 @@ export default function PublicacoesContent({
         ))}
       </div>
 
-      {tab === "automatica" && <TabAutomatica publicacoes={publicacoes} />}
-      {tab === "manual" && <TabManual publicacoes={publicacoes} />}
+      {tab === "automatica" && (
+        <TabAutomatica publicacoes={publicacoes} calendario={calendario} />
+      )}
+      {tab === "manual" && (
+        <TabManual publicacoes={publicacoes} calendario={calendario} />
+      )}
       {tab === "oabs" && <TabOabs oabs={oabs} />}
       {tab === "status_sys" && (
         <TabStatus publicacoes={publicacoes} oabs={oabs} />

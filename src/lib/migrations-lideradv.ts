@@ -403,5 +403,64 @@ export async function rodarMigrations(): Promise<
       sql`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS e_suporte BOOLEAN NOT NULL DEFAULT FALSE`
   );
 
+  // Calendário de feriados (Task 2, calculadora de prazo fatal) — sem coluna
+  // de conta: o banco inteiro já é de um único escritório (ver design doc),
+  // "nacional" vs "local" é só uma questão de quem inseriu a linha (seed vs
+  // tela de Configurações). UNIQUE(data, nome) é o que torna o seed abaixo
+  // idempotente via ON CONFLICT.
+  await run(
+    "feriados",
+    () => sql`
+      CREATE TABLE IF NOT EXISTS feriados (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        data DATE NOT NULL,
+        nome TEXT NOT NULL,
+        abrangencia TEXT NOT NULL CHECK (abrangencia IN ('nacional','federal','estadual','municipal')),
+        uf TEXT,
+        municipio TEXT,
+        tribunal TEXT,
+        origem TEXT NOT NULL DEFAULT 'manual',
+        ativo BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(data, nome)
+      )
+    `
+  );
+
+  await run(
+    "feriados.idx_data",
+    () =>
+      sql`CREATE INDEX IF NOT EXISTS feriados_data_idx ON feriados (data) WHERE ativo`
+  );
+
+  // Seed dos 8 feriados nacionais fixos já em produção hoje em
+  // publicacoes-datas.ts (FERIADOS_FIXOS) — só esses, nada móvel/regional
+  // (Carnaval, Semana Santa, Corpus Christi ficam de fora de propósito, ver
+  // seção "Justiça Federal" do design doc). ON CONFLICT (data, nome) DO
+  // NOTHING torna esta migration segura de rodar de novo em toda conta.
+  // Faixa 2020-2035: cobre publicações antigas ainda em consulta e uma
+  // folga razoável pra frente (antes era só 2026-2030, e qualquer data fora
+  // disso ficava sem nenhum feriado nacional no motor novo). Ampliar a faixa
+  // aqui e rodar de novo só acrescenta os anos que faltam.
+  await run(
+    "feriados.seed_nacional",
+    () => sql`
+      INSERT INTO feriados (data, nome, abrangencia, origem)
+      SELECT make_date(ano, f.mes, f.dia), f.nome, 'nacional', 'seed'
+      FROM generate_series(2020, 2035) AS ano
+      CROSS JOIN (VALUES
+        (1, 1, 'Confraternização Universal'),
+        (4, 21, 'Tiradentes'),
+        (5, 1, 'Dia do Trabalho'),
+        (9, 7, 'Independência do Brasil'),
+        (10, 12, 'Nossa Senhora Aparecida'),
+        (11, 2, 'Finados'),
+        (11, 15, 'Proclamação da República'),
+        (12, 25, 'Natal')
+      ) AS f(mes, dia, nome)
+      ON CONFLICT (data, nome) DO NOTHING
+    `
+  );
+
   return migrations;
 }

@@ -535,19 +535,27 @@ export default function ClienteDetailTabs({
                         value:
                           debito.totalPendente > 0
                             ? formatCurrency(debito.totalPendente)
-                            : "Quitado",
+                            : debito.totalPago > 0
+                              ? "Quitado"
+                              : "Sem lançamentos",
                         sub:
                           debito.totalPendente > 0
                             ? "Em aberto"
-                            : "Sem pendências",
+                            : debito.totalPago > 0
+                              ? "Sem pendências"
+                              : "Nenhuma cobrança registrada",
                         color:
                           debito.totalPendente > 0
                             ? "text-red-600"
-                            : "text-emerald-600",
+                            : debito.totalPago > 0
+                              ? "text-emerald-600"
+                              : "text-muted",
                         bg:
                           debito.totalPendente > 0
                             ? "bg-red-50"
-                            : "bg-emerald-50",
+                            : debito.totalPago > 0
+                              ? "bg-emerald-50"
+                              : "bg-slate-50",
                         tab: "financeiro" as const,
                       },
                     ]
@@ -1176,13 +1184,22 @@ export default function ClienteDetailTabs({
                 value:
                   debito.totalPendente > 0
                     ? formatCurrency(debito.totalPendente)
-                    : "Quitado",
+                    : debito.totalPago > 0
+                      ? "Quitado"
+                      : "Sem lançamentos",
                 icon: AlertIcon,
                 color:
                   debito.totalPendente > 0
                     ? "text-red-600"
-                    : "text-emerald-600",
-                bg: debito.totalPendente > 0 ? "bg-red-50" : "bg-emerald-50",
+                    : debito.totalPago > 0
+                      ? "text-emerald-600"
+                      : "text-muted",
+                bg:
+                  debito.totalPendente > 0
+                    ? "bg-red-50"
+                    : debito.totalPago > 0
+                      ? "bg-emerald-50"
+                      : "bg-slate-50",
               },
               {
                 label: "Total geral",

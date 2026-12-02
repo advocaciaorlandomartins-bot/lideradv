@@ -44,7 +44,7 @@ export async function getCalendario(
   const rows = await sql`
     SELECT data::text, nome
     FROM feriados
-    WHERE ativo AND (tribunal IS NULL OR tribunal = ${tribunal} OR ${tribunal} IS NULL)
+    WHERE ativo AND (tribunal IS NULL OR tribunal = ${tribunal ?? null}::text OR ${tribunal ?? null}::text IS NULL)
   `;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return rows.map((r: any) => ({

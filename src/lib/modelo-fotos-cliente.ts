@@ -3,6 +3,12 @@ import { getDocumentosAllByClientId } from "./documents-db";
 import { isUrlPermitida, isBlobPrivado } from "./blob-url";
 import type { Block } from "./modelo-blocks";
 
+export interface FotoCliente {
+  src: string;
+  width: number;
+  height: number;
+}
+
 const IMAGE_MIME_RE = /^image\//i;
 
 async function fetchDocBytes(url: string): Promise<Buffer | null> {
@@ -18,7 +24,7 @@ async function fetchDocBytes(url: string): Promise<Buffer | null> {
   return Buffer.from(await resp.arrayBuffer());
 }
 
-async function pdfParaDataUris(bytes: Buffer): Promise<string[]> {
+async function pdfParaFotos(bytes: Buffer): Promise<FotoCliente[]> {
   // Import dinâmico: pdfjs-dist/legacy é exigido em Node (o build padrão
   // falha com "DOMMatrix is not defined"), e @napi-rs/canvas é pesado o
   // bastante pra não valer carregar em toda geração de documento que não
@@ -33,7 +39,7 @@ async function pdfParaDataUris(bytes: Buffer): Promise<string[]> {
     disableFontFace: true,
   }).promise;
 
-  const out: string[] = [];
+  const out: FotoCliente[] = [];
   for (let i = 1; i <= pdf.numPages; i++) {
     const page = await pdf.getPage(i);
     const viewport = page.getViewport({ scale: 2 });
@@ -48,23 +54,44 @@ async function pdfParaDataUris(bytes: Buffer): Promise<string[]> {
       viewport,
       canvas: canvas as unknown as HTMLCanvasElement,
     }).promise;
-    out.push(
-      `data:image/png;base64,${canvas.toBuffer("image/png").toString("base64")}`
-    );
+    out.push({
+      src: `data:image/png;base64,${canvas.toBuffer("image/png").toString("base64")}`,
+      width: viewport.width,
+      height: viewport.height,
+    });
   }
   return out;
 }
 
+async function imagemParaFoto(
+  bytes: Buffer,
+  mime: string
+): Promise<FotoCliente> {
+  // Precisa do tamanho em pixel da imagem original pra calcular o "height"
+  // explícito em pt no PDF (ver comentário do tipo "imagesGrid" em
+  // modelo-blocks.ts) — @napi-rs/canvas decodifica a imagem só pra ler as
+  // dimensões, sem precisar desenhar nada num canvas.
+  const { Image } = await import("@napi-rs/canvas");
+  const img = new Image();
+  img.src = bytes;
+  return {
+    src: `data:${mime};base64,${bytes.toString("base64")}`,
+    width: img.width,
+    height: img.height,
+  };
+}
+
 /**
  * Acha o documento do cliente mais recente cujo nome contenha "foto" (ex:
- * "FotosRequerente.pdf") e devolve uma imagem (data URI) por página — se for
- * PDF, rasteriza cada página; se já for imagem, usa os bytes direto. Nunca
- * lança: qualquer falha (documento não encontrado, URL bloqueada, PDF
- * corrompido) devolve [] pra não quebrar a geração do resto do documento.
+ * "FotosRequerente.pdf") e devolve uma imagem (com dimensões) por
+ * página/arquivo — se for PDF, rasteriza cada página; se já for imagem, usa
+ * os bytes direto. Nunca lança: qualquer falha (documento não encontrado,
+ * URL bloqueada, PDF corrompido) devolve [] pra não quebrar a geração do
+ * resto do documento.
  */
 export async function resolveFotosCliente(
   clienteId: string
-): Promise<string[]> {
+): Promise<FotoCliente[]> {
   try {
     const docs = await getDocumentosAllByClientId(clienteId);
     // getDocumentosAllByClientId já ordena por created_at DESC — o primeiro
@@ -77,11 +104,11 @@ export async function resolveFotosCliente(
 
     const ehPdf =
       doc.tipo === "application/pdf" || doc.url.toLowerCase().endsWith(".pdf");
-    if (ehPdf) return await pdfParaDataUris(bytes);
+    if (ehPdf) return await pdfParaFotos(bytes);
 
     const mime =
       doc.tipo && IMAGE_MIME_RE.test(doc.tipo) ? doc.tipo : "image/jpeg";
-    return [`data:${mime};base64,${bytes.toString("base64")}`];
+    return [await imagemParaFoto(bytes, mime)];
   } catch (e) {
     console.error("[modelo-fotos-cliente] resolveFotosCliente falhou:", e);
     return [];
@@ -89,7 +116,10 @@ export async function resolveFotosCliente(
 }
 
 /** Expande o placeholder "clientPhotos" num bloco "imagesGrid" (ou remove, se não houver foto). */
-export function expandClientPhotos(blocks: Block[], images: string[]): Block[] {
+export function expandClientPhotos(
+  blocks: Block[],
+  images: FotoCliente[]
+): Block[] {
   return blocks.flatMap((b): Block[] => {
     if (b.type !== "clientPhotos") return [b];
     return images.length > 0 ? [{ type: "imagesGrid", images }] : [];

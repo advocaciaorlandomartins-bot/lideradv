@@ -66,8 +66,16 @@ export type Block =
   | { type: "clientPhotos" }
   // Bloco resolvido (nunca inserido manualmente no editor) — cada item de
   // "images" é uma data URI (data:image/...;base64,...) já pronta pra
-  // <Image>/<img>.
-  | { type: "imagesGrid"; images: string[] };
+  // <Image>/<img>, com as dimensões em pixel da imagem original. O renderer
+  // de PDF PRECISA dessas dimensões pra calcular um "height" explícito em
+  // pt (não dá pra confiar só em "width" + aspect-ratio automático: o
+  // react-pdf mede a página numa passada antes de decodificar a imagem, e
+  // sem height explícito sobra um vão em branco enorme antes do próximo
+  // bloco — achado real em produção, 2026-12-02).
+  | {
+      type: "imagesGrid";
+      images: { src: string; width: number; height: number }[];
+    };
 
 const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
 
@@ -150,7 +158,15 @@ function isBlock(v: unknown): v is Block {
       return true;
     case "imagesGrid":
       return (
-        Array.isArray(b.images) && b.images.every((i) => typeof i === "string")
+        Array.isArray(b.images) &&
+        b.images.every(
+          (i) =>
+            i &&
+            typeof i === "object" &&
+            typeof (i as Record<string, unknown>).src === "string" &&
+            typeof (i as Record<string, unknown>).width === "number" &&
+            typeof (i as Record<string, unknown>).height === "number"
+        )
       );
     default:
       return false;
@@ -293,8 +309,8 @@ export function blocksToHtml(blocks: Block[]): string {
         case "imagesGrid":
           return `<div style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0">${b.images
             .map(
-              (src) =>
-                `<img src="${src}" style="max-width:48%;height:auto;border:1px solid #D1D5DB" />`
+              (img) =>
+                `<img src="${img.src}" style="max-width:48%;height:auto;border:1px solid #D1D5DB" />`
             )
             .join("")}</div>`;
         // Normalmente já chega expandido em imagesGrid (ver expandClientPhotos

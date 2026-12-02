@@ -15,6 +15,12 @@ import {
 
 type Styles = ReturnType<typeof buildStyles>;
 
+/** Largura de uma página A4 em pt — único tamanho de página usado pelo gerador (ModeloPdfDoc usa size="A4"). */
+const A4_WIDTH_PT = 595.28;
+
+type ImagesGridBlock = Extract<Block, { type: "imagesGrid" }>;
+type Foto = ImagesGridBlock["images"][number];
+
 function spanFontFamily(cfg: PdfPageConfig, span: TextSpan): string {
   const variants = span.font
     ? getFontVariants(span.font)
@@ -262,38 +268,71 @@ export function renderBlocks(
         );
       }
 
-      case "imagesGrid":
-        // Grade de 2 colunas — só "width" no estilo, nunca "height": o
-        // react-pdf preserva a proporção original de cada imagem com isso,
-        // evitando foto esticada/achatada (pedido explícito: "não ficar
-        // desproporcional"). wrap={false} em cada imagem pra não partir ao
-        // meio numa quebra de página.
+      case "imagesGrid": {
+        // Grade de 2 colunas, em LINHAS explícitas, com width/height em PT
+        // calculados a partir do tamanho em pixel real de cada foto (ver
+        // FotoCliente em modelo-fotos-cliente.ts). Só "width" percentual +
+        // deixar o react-pdf inferir "height" sozinho NÃO funciona: o
+        // react-pdf mede a altura da página numa passada ANTES de decodificar
+        // a imagem, então sem um height explícito e correto sobra um vão em
+        // branco enorme antes do próximo bloco (achado real em produção,
+        // 2026-12-02 — o heading seguinte ficava "flutuando" isolado perto
+        // do rodapé da página, longe da grade de fotos). Com width/height
+        // calculados aqui (preservando a proporção original — pedido
+        // explícito: "não ficar desproporcional" — e limitados a uma altura
+        // máxima por linha), a medição da página fica exata já na primeira
+        // passada.
+        const GAP = 10;
+        const MAX_ROW_HEIGHT = 260;
+        const contentWidth =
+          A4_WIDTH_PT - pdfCfg.paddingLeft - pdfCfg.paddingRight;
+        const colWidth = (contentWidth - GAP) / 2;
+
+        const linhas: Foto[][] = [];
+        for (let i = 0; i < block.images.length; i += 2) {
+          linhas.push(block.images.slice(i, i + 2));
+        }
+
         return (
-          <View
-            key={idx}
-            style={{
-              flexDirection: "row",
-              flexWrap: "wrap",
-              gap: 10,
-              marginTop: 6,
-              marginBottom: 10,
-            }}
-          >
-            {block.images.map((src, i) => (
-              <View key={i} wrap={false} style={{ width: "47%" }}>
-                {/* eslint-disable-next-line jsx-a11y/alt-text -- Image do @react-pdf/renderer, não é <img> do DOM */}
-                <Image
-                  src={src}
-                  style={{
-                    width: "100%",
-                    borderWidth: 1,
-                    borderColor: "#D1D5DB",
-                  }}
-                />
+          <View key={idx} style={{ marginTop: 6, marginBottom: 10 }}>
+            {linhas.map((linha, li) => (
+              <View
+                key={li}
+                wrap={false}
+                style={{
+                  flexDirection: "row",
+                  gap: GAP,
+                  marginBottom: li < linhas.length - 1 ? GAP : 0,
+                }}
+              >
+                {linha.map((img, i) => {
+                  const aspect = img.width / img.height;
+                  let w = colWidth;
+                  let h = w / aspect;
+                  if (h > MAX_ROW_HEIGHT) {
+                    h = MAX_ROW_HEIGHT;
+                    w = h * aspect;
+                  }
+                  return (
+                    <View key={i} style={{ width: colWidth }}>
+                      {/* eslint-disable-next-line jsx-a11y/alt-text -- Image do @react-pdf/renderer, não é <img> do DOM */}
+                      <Image
+                        src={img.src}
+                        style={{
+                          width: w,
+                          height: h,
+                          borderWidth: 1,
+                          borderColor: "#D1D5DB",
+                        }}
+                      />
+                    </View>
+                  );
+                })}
               </View>
             ))}
           </View>
         );
+      }
 
       // Normalmente já chega expandido em imagesGrid (ver expandClientPhotos
       // em modelo-fotos-cliente.ts, chamada antes do render em todo ponto de

@@ -102,6 +102,8 @@ async function gerarPdf(
       escritorioConfig,
       vars,
       date,
+      advogados,
+      clienteId,
     });
   } catch (err) {
     console.error("gerar-modelo render error:", err);

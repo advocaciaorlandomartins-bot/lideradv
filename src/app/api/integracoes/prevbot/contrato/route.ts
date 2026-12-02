@@ -7,7 +7,11 @@ import { getClientFull } from "@/lib/clients-db";
 import { getModelosAtivos } from "@/lib/modelos-db";
 import { getEscritorioConfig } from "@/lib/escritorio-db";
 import { getAdvogadosParaDocumento } from "@/lib/colaboradores-db";
-import { buildModeloVars, replaceVars } from "@/lib/modelo-vars";
+import {
+  buildModeloVars,
+  replaceVars,
+  expandSignatureLineAdvogados,
+} from "@/lib/modelo-vars";
 import {
   blocksToHtml,
   textToHtml,
@@ -332,7 +336,10 @@ export async function POST(req: NextRequest) {
       }
       const html = modelo.conteudo_blocks
         ? blocksToHtml(
-            substituteVariablesInBlocks(modelo.conteudo_blocks, vars)
+            substituteVariablesInBlocks(
+              expandSignatureLineAdvogados(modelo.conteudo_blocks, advogados),
+              vars
+            )
           )
         : textToHtml(replaceVars(modelo.conteudo, vars));
 
@@ -354,7 +361,10 @@ export async function POST(req: NextRequest) {
         nome: m.titulo,
         htmlContent: m.conteudo_blocks
           ? blocksToHtml(
-              substituteVariablesInBlocks(m.conteudo_blocks, varsExtras)
+              substituteVariablesInBlocks(
+                expandSignatureLineAdvogados(m.conteudo_blocks, advogados),
+                varsExtras
+              )
             )
           : textToHtml(replaceVars(m.conteudo, varsExtras)),
         ordem: i + 2,

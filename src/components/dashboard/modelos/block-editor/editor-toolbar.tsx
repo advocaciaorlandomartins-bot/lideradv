@@ -17,6 +17,8 @@ import {
   SquareStackIcon,
   MinusIcon,
   PenSignIcon,
+  UsersIcon,
+  PhotoIcon,
   PlusIcon,
   TrashIcon,
 } from "@/components/icons";
@@ -295,6 +297,24 @@ export default function EditorToolbar({ editor }: Props) {
           className={`${btnBase} ${editor.isActive("signatureLine") ? btnActive : ""}`}
         >
           <PenSignIcon className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          title="Linha de assinatura por advogado (uma por advogado ativo, gerada na hora de emitir o documento)"
+          onClick={() =>
+            editor.chain().focus().setSignatureLineAdvogados().run()
+          }
+          className={`${btnBase} ${editor.isActive("signatureLineAdvogados") ? btnActive : ""}`}
+        >
+          <UsersIcon className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          title='Fotos do cliente (puxa automaticamente o documento mais recente do cliente cujo nome contenha "foto", ex: FotosRequerente.pdf)'
+          onClick={() => editor.chain().focus().setClientPhotos().run()}
+          className={`${btnBase} ${editor.isActive("clientPhotos") ? btnActive : ""}`}
+        >
+          <PhotoIcon className="h-4 w-4" />
         </button>
         <button
           type="button"

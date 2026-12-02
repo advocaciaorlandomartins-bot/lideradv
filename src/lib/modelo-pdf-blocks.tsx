@@ -4,7 +4,7 @@
  * títulos, listas, tabelas, caixas destacadas (callout) e linha de
  * assinatura. Usado por ModeloPdfDoc quando o modelo tem conteudo_blocks.
  */
-import { Text, View } from "@react-pdf/renderer";
+import { Image, Text, View } from "@react-pdf/renderer";
 import type { ReactElement } from "react";
 import type { Block, TextSpan } from "./modelo-blocks";
 import {
@@ -262,7 +262,52 @@ export function renderBlocks(
         );
       }
 
+      case "imagesGrid":
+        // Grade de 2 colunas — só "width" no estilo, nunca "height": o
+        // react-pdf preserva a proporção original de cada imagem com isso,
+        // evitando foto esticada/achatada (pedido explícito: "não ficar
+        // desproporcional"). wrap={false} em cada imagem pra não partir ao
+        // meio numa quebra de página.
+        return (
+          <View
+            key={idx}
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              gap: 10,
+              marginTop: 6,
+              marginBottom: 10,
+            }}
+          >
+            {block.images.map((src, i) => (
+              <View key={i} wrap={false} style={{ width: "47%" }}>
+                {/* eslint-disable-next-line jsx-a11y/alt-text -- Image do @react-pdf/renderer, não é <img> do DOM */}
+                <Image
+                  src={src}
+                  style={{
+                    width: "100%",
+                    borderWidth: 1,
+                    borderColor: "#D1D5DB",
+                  }}
+                />
+              </View>
+            ))}
+          </View>
+        );
+
+      // Normalmente já chega expandido em imagesGrid (ver expandClientPhotos
+      // em modelo-fotos-cliente.ts, chamada antes do render em todo ponto de
+      // geração) — fallback defensivo: sem foto encontrada, não renderiza
+      // nada (preferível a quebrar o restante do documento).
+      case "clientPhotos":
+        return <View key={idx} />;
+
       case "signatureLine":
+      // Normalmente já chega expandido em N signatureLine (ver
+      // expandSignatureLineAdvogados em modelo-vars.ts, chamada antes do
+      // render em todo ponto de geração) — fallback defensivo caso algum
+      // caller novo esqueça de expandir, pra não sumir a linha inteira.
+      case "signatureLineAdvogados":
         return (
           <View
             key={idx}
@@ -277,7 +322,9 @@ export function renderBlocks(
                 marginBottom: 6,
               }}
             />
-            <Text style={s.signatureLabel}>{block.label}</Text>
+            {block.type === "signatureLine" && (
+              <Text style={s.signatureLabel}>{block.label}</Text>
+            )}
           </View>
         );
     }

@@ -27,6 +27,7 @@ import {
   buildModeloVars,
   buildModeloVarsColaborador,
   replaceVars,
+  expandSignatureLineAdvogados,
 } from "./modelo-vars";
 import {
   blocksToHtml,
@@ -163,7 +164,10 @@ export async function salvarEnvelopeAction(
 
     let html: string;
     if (modelo.conteudo_blocks) {
-      const blocks = substituteVariablesInBlocks(modelo.conteudo_blocks, vars);
+      const blocks = substituteVariablesInBlocks(
+        expandSignatureLineAdvogados(modelo.conteudo_blocks, advogados),
+        vars
+      );
       html = blocksToHtml(blocks);
     } else {
       html = textToHtml(replaceVars(modelo.conteudo, vars));
@@ -333,6 +337,11 @@ export async function enviarEnvelopeParaTramitaSign(
   // não depende de qual dos dois é.
   let nomeParte: string;
   let vars: Record<string, string>;
+  // Só preenchido no branch clienteId — colaboradorId (ex: Contrato de
+  // Parceria) fica [] de propósito: signatureLineAdvogados não se aplica
+  // a esse contexto (advogado assina CONTRA o próprio escritório, não "os
+  // advogados do escritório" em bloco).
+  let advogados: Awaited<ReturnType<typeof getAdvogadosParaDocumento>> = [];
   const escritorioConfig = await getEscritorioConfig();
   const date = new Date().toLocaleDateString("pt-BR", {
     day: "2-digit",
@@ -347,7 +356,7 @@ export async function enviarEnvelopeParaTramitaSign(
       await gravarErroEmTodos(erro);
       return { error: erro };
     }
-    const advogados = await getAdvogadosParaDocumento().catch(() => []);
+    advogados = await getAdvogadosParaDocumento().catch(() => []);
     nomeParte = client.name;
     vars = buildModeloVars(client, escritorioConfig, date, advogados);
   } else if (env.colaboradorId) {
@@ -393,6 +402,8 @@ export async function enviarEnvelopeParaTramitaSign(
         escritorioConfig,
         vars,
         date,
+        advogados,
+        clienteId: env.clienteId ?? undefined,
       });
     } catch (e) {
       console.error("[assinaturas] renderModeloParaPdf falhou:", e);

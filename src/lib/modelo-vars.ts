@@ -1,6 +1,7 @@
 import type { ClientFull } from "./clients-db";
 import type { EscritorioConfig } from "./escritorio-db";
 import type { AdvogadoParaDocumento, Colaborador } from "./colaboradores-db";
+import type { Block } from "./modelo-blocks";
 
 // Não inclui a cidade individual de cada advogado aqui — antes causava um
 // texto inconsistente dentro da mesma lista corrida (só aparecia "com
@@ -8,8 +9,32 @@ import type { AdvogadoParaDocumento, Colaborador } from "./colaboradores-db";
 // cadastro, ficando faltando pros outros) e virou redundante depois que
 // {{endereco_escritorio}} passou a cobrir o endereço completo (rua + CEP)
 // numa cláusula própria do documento.
-function formatAdvogado(a: AdvogadoParaDocumento): string {
+export function formatAdvogado(a: AdvogadoParaDocumento): string {
   return `${a.nome}, inscrito(a) na OAB/${a.oab_uf} sob o nº ${a.oab}`;
+}
+
+/**
+ * Expande o placeholder signatureLineAdvogados numa linha de assinatura
+ * própria por advogado ativo (mesma lista/critério de {{advogados}} —
+ * getAdvogadosParaDocumento) — substitui o padrão antigo de um
+ * signatureLine só com {{advogados}} (todos os nomes numa linha corrida,
+ * uma única linha de assinatura pra todos assinarem juntos) sempre que o
+ * documento precisa de uma linha separada por advogado, não importa
+ * quantos existam. Chamada em todo ponto de geração ANTES de
+ * substituteVariablesInBlocks/blocksToHtml/renderBlocks — ver callers.
+ */
+export function expandSignatureLineAdvogados(
+  blocks: Block[],
+  advogados: AdvogadoParaDocumento[]
+): Block[] {
+  return blocks.flatMap((b): Block[] => {
+    if (b.type !== "signatureLineAdvogados") return [b];
+    if (advogados.length === 0) return [{ type: "signatureLine", label: "" }];
+    return advogados.map((a) => ({
+      type: "signatureLine" as const,
+      label: formatAdvogado(a),
+    }));
+  });
 }
 
 // Junta em texto corrido no padrão jurídico ("Fulano, Ciclano e Beltrano")

@@ -34,7 +34,7 @@ Tarefas:
 4. Cláusulas numeradas/tituladas ou destacadas visualmente no original (avisos, seções com borda) viram blocos "callout", com o título da cláusula em "title".
    - **Caixas em formato PERGUNTA/RESPOSTA são o caso mais importante de preservar literalmente**: se o exemplo tem uma pergunta seguida da resposta (ex: "PERGUNTA: ...? RESPOSTA: ..."), o bloco "callout" tem que manter as DUAS partes dentro de "spans" — a pergunta em negrito seguida da resposta, exatamente como no original (pode usar "title" para o título da cláusula, tipo "A) BENEFÍCIO PARCIAL...", mas a pergunta em si NUNCA vira só o "title" no lugar do texto — ela tem que continuar aparecendo por extenso dentro do corpo, com a resposta logo depois). NUNCA rebaixe uma caixa pergunta/resposta pra um "paragraph" comum nem apague a pergunta.
 5. Títulos de seção viram blocos "heading" (level 1 para o título principal do documento, 2 para seções, 3 para subseções).
-6. Uma linha para assinatura (traço + "Nome/Outorgante" etc.) vira um bloco "signatureLine" com "label" apropriado.
+6. Uma linha para assinatura (traço + "Nome/Outorgante" etc.) vira um bloco "signatureLine" com "label" apropriado. EXCEÇÃO: se a linha de assinatura é de advogado(a) do próprio escritório (identificado por "inscrito(a) na OAB" junto ao nome) — mesmo que o exemplo tenha o nome de UM só advogado, ou vários nomes juntos numa única linha separados por "e" — use em vez disso um único bloco "signatureLineAdvogados" (sem "label"): ele gera automaticamente uma linha de assinatura separada para cada advogado ativo do escritório no momento de emitir o documento, não importa quantos sejam. Nunca grave o nome/OAB de um advogado específico no "label" de um signatureLine.
 7. Sugira um "titulo" curto para o modelo e uma "categoria" dentre exatamente estas opções: ${CATEGORIAS.join(", ")}.
 8. **NUNCA use a propriedade "color" em bloco ou span nenhum** — o documento final é sempre preto e branco, sem cor de destaque em texto, título ou callout. Não inclua esse campo na resposta, mesmo que o exemplo original tenha cor.
 
@@ -55,6 +55,7 @@ Onde cada item de "blocks" segue um destes formatos:
 { "type": "table", "rows": [ [ [ ...spans ], [ ...spans ] ] ] }
 { "type": "callout", "title": "string" (opcional), "spans": [ ...spans ] }
 { "type": "signatureLine", "label": "string" }
+{ "type": "signatureLineAdvogados" }
 
 Não inclua nenhum texto fora do JSON.`;
 

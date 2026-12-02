@@ -50,7 +50,24 @@ export type Block =
       colWidths?: number[];
     }
   | { type: "callout"; title?: string; color?: string; spans: TextSpan[] }
-  | { type: "signatureLine"; label: string };
+  | { type: "signatureLine"; label: string }
+  // Placeholder expandido em tempo de geração (ver expandSignatureLineAdvogados
+  // em modelo-vars.ts) numa linha de assinatura por advogado ativo com OAB
+  // completa (mesmo critério de getAdvogadosParaDocumento) — substitui um
+  // signatureLine manual com {{advogados}} (texto corrido, um advogado só
+  // embaixo do outro numa linha só) quando o documento precisa de uma linha
+  // DE ASSINATURA SEPARADA por advogado, independente de quantos existam.
+  | { type: "signatureLineAdvogados" }
+  // Placeholder expandido em tempo de geração (ver expandClientPhotos em
+  // modelo-fotos-cliente.ts) nas fotos do documento mais recente do cliente
+  // cujo nome contenha "foto" (ex: upload "FotosRequerente.pdf") — vira um
+  // bloco imagesGrid com uma imagem por página/arquivo, ou some sem erro se
+  // o cliente ainda não tiver nenhum documento assim.
+  | { type: "clientPhotos" }
+  // Bloco resolvido (nunca inserido manualmente no editor) — cada item de
+  // "images" é uma data URI (data:image/...;base64,...) já pronta pra
+  // <Image>/<img>.
+  | { type: "imagesGrid"; images: string[] };
 
 const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
 
@@ -128,6 +145,13 @@ function isBlock(v: unknown): v is Block {
       return isSpanArray(b.spans);
     case "signatureLine":
       return typeof b.label === "string";
+    case "signatureLineAdvogados":
+    case "clientPhotos":
+      return true;
+    case "imagesGrid":
+      return (
+        Array.isArray(b.images) && b.images.every((i) => typeof i === "string")
+      );
     default:
       return false;
   }
@@ -159,6 +183,11 @@ export function flattenBlocksToText(blocks: Block[]): string {
           return "";
         case "signatureLine":
           return b.label;
+        case "signatureLineAdvogados":
+          return "(assinatura dos advogados)";
+        case "clientPhotos":
+        case "imagesGrid":
+          return "(fotos do cliente)";
       }
     })
     .filter((s) => s.length > 0)
@@ -255,6 +284,25 @@ export function blocksToHtml(blocks: Block[]): string {
         }
         case "signatureLine":
           return `<p style="margin-top:32px">_________________________________<br>${escapeHtml(b.label)}</p>`;
+        // Normalmente já chega expandido em signatureLine (ver
+        // expandSignatureLineAdvogados em modelo-vars.ts, chamada antes
+        // disto em todo ponto de geração) — fallback defensivo caso algum
+        // caller novo esqueça de expandir, pra não sumir a linha inteira.
+        case "signatureLineAdvogados":
+          return `<p style="margin-top:32px">_________________________________</p>`;
+        case "imagesGrid":
+          return `<div style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0">${b.images
+            .map(
+              (src) =>
+                `<img src="${src}" style="max-width:48%;height:auto;border:1px solid #D1D5DB" />`
+            )
+            .join("")}</div>`;
+        // Normalmente já chega expandido em imagesGrid (ver expandClientPhotos
+        // em modelo-fotos-cliente.ts, chamada antes disto em todo ponto de
+        // geração) — fallback defensivo: sem foto encontrada, não imprime nada
+        // (preferível a quebrar o restante do documento).
+        case "clientPhotos":
+          return "";
       }
     })
     .join("\n");
@@ -309,6 +357,10 @@ export function substituteVariablesInBlocks(
         return b;
       case "signatureLine":
         return { ...b, label: replaceInText(b.label) };
+      case "signatureLineAdvogados":
+      case "clientPhotos":
+      case "imagesGrid":
+        return b;
     }
   });
 }

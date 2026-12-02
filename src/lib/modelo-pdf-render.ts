@@ -7,7 +7,12 @@ import { fetchLogoAsDataUri } from "./pdf-timbrado";
 import { applyFundoTimbrado } from "./pdf-fundo";
 import { ModeloPdfDoc } from "./modelo-pdf";
 import { substituteVariablesInBlocks } from "./modelo-blocks";
-import { replaceVars } from "./modelo-vars";
+import { replaceVars, expandSignatureLineAdvogados } from "./modelo-vars";
+import {
+  resolveFotosCliente,
+  expandClientPhotos,
+} from "./modelo-fotos-cliente";
+import type { AdvogadoParaDocumento } from "./colaboradores-db";
 
 /**
  * Renderiza um modelo num PDF de verdade (bytes), mesma lógica de
@@ -16,7 +21,9 @@ import { replaceVars } from "./modelo-vars";
  * aceita upload de arquivo, não HTML solto). `nomeParte`: nome de quem o
  * documento se refere (cliente ou colaborador, conforme o modelo) — usado
  * só no título/nome do arquivo do PDF, não troca nenhum {{tag}} (isso já
- * vem pronto em `vars`).
+ * vem pronto em `vars`). `clienteId`: só presente quando o documento é de um
+ * cliente (não colaborador) — usado pra resolver o placeholder "clientPhotos"
+ * (ver modelo-fotos-cliente.ts); omitido, o placeholder só some sem foto.
  */
 export async function renderModeloParaPdf(params: {
   modelo: ModeloDocumento;
@@ -24,8 +31,18 @@ export async function renderModeloParaPdf(params: {
   escritorioConfig: EscritorioConfig;
   vars: Record<string, string>;
   date: string;
+  advogados?: AdvogadoParaDocumento[];
+  clienteId?: string;
 }): Promise<Buffer> {
-  const { modelo, nomeParte, escritorioConfig, vars, date } = params;
+  const {
+    modelo,
+    nomeParte,
+    escritorioConfig,
+    vars,
+    date,
+    advogados = [],
+    clienteId,
+  } = params;
 
   const logoData =
     escritorioConfig.logo_ativo && escritorioConfig.logo_url
@@ -33,9 +50,14 @@ export async function renderModeloParaPdf(params: {
       : null;
 
   const conteudo = replaceVars(modelo.conteudo, vars);
-  const blocks = modelo.conteudo_blocks
-    ? substituteVariablesInBlocks(modelo.conteudo_blocks, vars)
+  let blocks = modelo.conteudo_blocks
+    ? expandSignatureLineAdvogados(modelo.conteudo_blocks, advogados)
     : null;
+  if (blocks && clienteId) {
+    const fotos = await resolveFotosCliente(clienteId);
+    blocks = expandClientPhotos(blocks, fotos);
+  }
+  if (blocks) blocks = substituteVariablesInBlocks(blocks, vars);
 
   const doc = createElement(ModeloPdfDoc, {
     titulo: modelo.titulo,

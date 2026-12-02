@@ -162,6 +162,14 @@ export function tiptapDocToBlocks(doc: JSONContent): Block[] {
             .join(""),
         });
         break;
+
+      case "signatureLineAdvogados":
+        blocks.push({ type: "signatureLineAdvogados" });
+        break;
+
+      case "clientPhotos":
+        blocks.push({ type: "clientPhotos" });
+        break;
     }
   }
 
@@ -225,6 +233,20 @@ export function blocksToTiptapDoc(blocks: Block[]): JSONContent {
           type: "signatureLine",
           content: b.label ? [{ type: "text", text: b.label }] : [],
         };
+
+      case "signatureLineAdvogados":
+        return { type: "signatureLineAdvogados" };
+
+      case "clientPhotos":
+        return { type: "clientPhotos" };
+
+      // "imagesGrid" é um bloco RESOLVIDO (só existe depois de expandido em
+      // tempo de geração, ver expandClientPhotos em modelo-fotos-cliente.ts)
+      // — nunca é salvo a partir do editor. Se algum dia aparecer aqui (não
+      // deveria), cai de volta pro placeholder editável em vez de perder o
+      // bloco inteiro.
+      case "imagesGrid":
+        return { type: "clientPhotos" };
     }
   });
 

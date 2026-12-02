@@ -16,6 +16,8 @@ import TableHeader from "@tiptap/extension-table-header";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Callout } from "./callout-extension";
 import { SignatureLine } from "./signature-line-extension";
+import { SignatureLineAdvogados } from "./signature-line-advogados-extension";
+import { ClientPhotos } from "./client-photos-extension";
 import { blocksToTiptapDoc, tiptapDocToBlocks } from "./tiptap-adapter";
 import EditorToolbar from "./editor-toolbar";
 import type { Block } from "@/lib/modelo-blocks";
@@ -58,6 +60,8 @@ const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEditor(
       TableCell,
       Callout,
       SignatureLine,
+      SignatureLineAdvogados,
+      ClientPhotos,
       Placeholder.configure({
         placeholder: "Digite o conteúdo do documento...",
       }),

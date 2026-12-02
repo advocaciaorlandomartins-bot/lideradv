@@ -437,16 +437,16 @@ export async function getAtividadesPrazoDetalhe(
   responsavelId: string | null,
   filtro: FiltroAtividadePrazo
 ): Promise<AtividadePrazoItem[]> {
-  const condicaoData =
-    filtro === "atrasadas"
-      ? sql`t.prazo < CURRENT_DATE`
-      : filtro === "hoje"
-        ? sql`t.prazo = CURRENT_DATE`
-        : filtro === "amanha"
-          ? sql`t.prazo = CURRENT_DATE + 1`
-          : filtro === "futuras"
-            ? sql`t.prazo > CURRENT_DATE + 1`
-            : sql`t.prazo IS NULL`;
+  // Texto fixo por branch (nunca `filtro` em si) — sql.unsafe splica cru,
+  // então nunca pode carregar texto vindo do chamador.
+  const CONDICOES_DATA: Record<FiltroAtividadePrazo, string> = {
+    atrasadas: "t.prazo < CURRENT_DATE",
+    hoje: "t.prazo = CURRENT_DATE",
+    amanha: "t.prazo = CURRENT_DATE + 1",
+    futuras: "t.prazo > CURRENT_DATE + 1",
+    semData: "t.prazo IS NULL",
+  };
+  const condicaoData = sql.unsafe(CONDICOES_DATA[filtro]);
 
   const rows = await sql`
     SELECT

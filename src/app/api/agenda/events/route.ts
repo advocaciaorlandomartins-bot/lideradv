@@ -103,7 +103,7 @@ export async function GET(req: NextRequest) {
               -- implantado, alvará) não têm compromisso correspondente,
               -- continuam aparecendo normalmente.
               AND c.tipo != 'pericias'
-              ${showArchived ? sql`` : sql`AND (c.status IS NULL OR c.status = 'pendente')`}
+              ${sql.unsafe(showArchived ? "" : "AND (c.status IS NULL OR c.status = 'pendente')")}
             ORDER BY c.data_evento
           `
       : Promise.resolve([]),
@@ -181,7 +181,7 @@ export async function GET(req: NextRequest) {
           LEFT JOIN usuarios u ON u.login = comp.criado_por
           WHERE comp.data_inicio >= ${startDate}::date
             AND comp.data_inicio <  ${endDate}::date
-            ${showArchived ? sql`` : sql`AND comp.status = 'pendente'`}
+            ${sql.unsafe(showArchived ? "" : "AND comp.status = 'pendente'")}
           ORDER BY comp.data_inicio, comp.hora_inicio NULLS LAST
         `
       : sql`
@@ -195,7 +195,7 @@ export async function GET(req: NextRequest) {
           WHERE comp.criado_por  = ${session.login}
             AND comp.data_inicio >= ${startDate}::date
             AND comp.data_inicio <  ${endDate}::date
-            ${showArchived ? sql`` : sql`AND comp.status = 'pendente'`}
+            ${sql.unsafe(showArchived ? "" : "AND comp.status = 'pendente'")}
           ORDER BY comp.data_inicio, comp.hora_inicio NULLS LAST
         `,
 

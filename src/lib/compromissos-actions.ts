@@ -152,7 +152,7 @@ async function agendarAvisosCompromisso(
          ${data.dataInicio}::date,
          ${descricao},
          ${usuarioId}::uuid,
-         ${data.clienteId ? sql`${data.clienteId}::uuid` : sql`NULL`},
+         ${data.clienteId ?? null}::uuid,
          'normal')
     `.catch((e) => {
       console.error(

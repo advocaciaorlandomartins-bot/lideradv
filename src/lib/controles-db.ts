@@ -113,7 +113,7 @@ export async function getControles(
         AND (${inicioParam}::date IS NULL OR c.data_evento >= ${inicioParam}::date)
         AND (${fimParam}::date   IS NULL OR c.data_evento <= ${fimParam}::date)
         AND (${verTodos} OR c.responsavel_id = ${usuarioId}::uuid)
-      ORDER BY c.data_evento ${ordem === "asc" ? sql`ASC` : sql`DESC`} NULLS LAST,
+      ORDER BY c.data_evento ${sql.unsafe(ordem === "asc" ? "ASC" : "DESC")} NULLS LAST,
                c.created_at DESC
       LIMIT ${rpp} OFFSET ${(pagina - 1) * rpp}
     `,

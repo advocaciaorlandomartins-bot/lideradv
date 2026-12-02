@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { cache } from "react";
-import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+import {
+  neon,
+  UnsafeRawSql,
+  type NeonQueryFunction,
+} from "@neondatabase/serverless";
 import { cookies, headers } from "next/headers";
 import { buscarContaPorId, type Conta } from "./contas-db";
 import { decifrar } from "./contas-crypto";
@@ -212,5 +216,17 @@ sql.query = (text: string, params?: unknown[]) =>
   resolverContaAtual()
     .then(obterCliente)
     .then((cliente) => cliente.query(text, params));
+
+// Fragmento de SQL cru pra splicing direto (ex: ORDER BY ... ASC/DESC
+// dinâmico, nome de coluna dinâmico) — NUNCA com texto vindo do usuário,
+// só com valores fixos computados em código. UnsafeRawSql não carrega
+// nenhuma referência de conexão (ver constructor no pacote), por isso não
+// precisa passar por resolverContaAtual()/obterCliente() como o resto
+// deste arquivo: ao contrário de `sql\`ASC\`` (que executaria "ASC" como
+// query própria contra o banco — é assim que esse bug quebrava Controles
+// e, por derrubar o processo Node.js compartilhado, Publicações junto),
+// isto só marca o texto pra ser colado cru na posição onde aparece dentro
+// do template externo.
+sql.unsafe = (text: string) => new UnsafeRawSql(text);
 
 export default sql;

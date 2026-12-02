@@ -1663,8 +1663,8 @@ export async function obterContextoCerebro(
                  cj.motivo_indeferimento, cj.vara
           FROM cerebro_juridico cj
           WHERE (
-            ${opts?.cid ? sql`cj.metadata->>'cid' ILIKE ${`%${opts.cid.substring(0, 3)}%`}` : sql`false`}
-            OR ${opts?.vara ? sql`cj.vara ILIKE ${`%${opts.vara}%`}` : sql`false`}
+            cj.metadata->>'cid' ILIKE ${opts?.cid ? `%${opts.cid.substring(0, 3)}%` : null}
+            OR cj.vara ILIKE ${opts?.vara ? `%${opts.vara}%` : null}
           )
           AND cj.tipo_acao ILIKE ${`%${tipoAcao}%`}
           ORDER BY cj.created_at DESC LIMIT 5

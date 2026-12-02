@@ -272,7 +272,7 @@ export async function POST(req: NextRequest) {
              ${data}::date,
              ${descricaoControle},
              ${usuarioId}::uuid,
-             ${clienteId ? sql`${clienteId}::uuid` : sql`NULL`},
+             ${clienteId ?? null}::uuid,
              'normal')
         `.catch(() => null);
       }

@@ -118,7 +118,7 @@ export async function criarCompromisso(data: {
       ${data.descricao || null},
       ${data.cor ?? "#0ea5e9"},
       ${data.criadoPor},
-      ${data.clienteId ? sql`${data.clienteId}::uuid` : sql`NULL`}
+      ${data.clienteId ?? null}::uuid
     )
     RETURNING id::text
   `;
@@ -150,7 +150,7 @@ export async function atualizarCompromisso(
       local_link    = ${data.localLink},
       descricao     = ${data.descricao},
       status        = ${data.status ?? "pendente"},
-      cliente_id    = ${data.clienteId ? sql`${data.clienteId}::uuid` : sql`NULL`},
+      cliente_id    = ${data.clienteId ?? null}::uuid,
       atualizado_em = NOW()
     WHERE id = ${id}::uuid
   `;

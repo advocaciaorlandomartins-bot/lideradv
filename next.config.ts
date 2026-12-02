@@ -42,6 +42,32 @@ const nextConfig: NextConfig = {
     "@napi-rs/canvas",
     "pdf-parse/worker",
   ],
+  // pdfjs-dist, em Node, tenta importar dinamicamente o próprio
+  // pdf.worker.mjs pra rodar um "fake worker" (inline, sem Worker thread de
+  // verdade) — esse import não é um specifier estático, então o tracing do
+  // Next não inclui o arquivo sozinho no bundle da função serverless.
+  // Achado em produção (2026-12-02): resolveFotosCliente (modelo-fotos-
+  // cliente.ts) falhava silenciosamente em toda Vercel Function com
+  // "Cannot find module '.../pdfjs-dist/legacy/build/pdf.worker.mjs'" — as
+  // fotos simplesmente não apareciam no PDF gerado, sem erro visível pro
+  // usuário (só no log do servidor). Local (tsx) nunca pegava isso porque
+  // não passa pelo tracing/bundling do Next.
+  outputFileTracingIncludes: {
+    "/api/gerar-modelo": [
+      "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+    ],
+    "/api/integracoes/prevbot/contrato": [
+      "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+    ],
+    // enviarEnvelopeParaTramitaSign (assinaturas-actions.ts) é chamada a
+    // partir destas duas páginas (salvarEnvelopeAction/reenviarAssinaturaAction).
+    "/dashboard/assinaturas/novo": [
+      "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+    ],
+    "/dashboard/assinaturas/\\[id\\]": [
+      "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+    ],
+  },
   turbopack: {
     root: path.resolve(__dirname),
   },

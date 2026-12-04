@@ -28,10 +28,23 @@ export default async function NovoEnvelopePage() {
     categoria: m.categoria,
     requerResponsavelLegal: m.requer_responsavel_legal,
     perguntasExtras: m.perguntas_extras ?? [],
+    // Documento tem bloco signatureLineAdvogados (linha de assinatura por
+    // advogado) — dispara a checklist "quais advogados assinam" no Passo 3.
+    temAssinaturaAdvogados:
+      m.conteudo_blocks?.some((b) => b.type === "signatureLineAdvogados") ??
+      false,
   }));
 
   const colaboradoresOpts = colaboradores
     .filter((c) => c.status === "ativo")
+    .map((c) => ({ id: c.id, nome: c.nome, email: c.email ?? "" }));
+
+  // Mesmo critério de getAdvogadosParaDocumento (ativo + OAB número e UF
+  // completos) — mas aqui precisa de id/email (pra virar assinante do
+  // envelope), que aquela função não devolve por ser usada só pra montar
+  // texto do documento.
+  const advogadosOpts = colaboradores
+    .filter((c) => c.status === "ativo" && c.oab && c.oab_uf)
     .map((c) => ({ id: c.id, nome: c.nome, email: c.email ?? "" }));
 
   const clientesOpts = clientes.map((c) => ({
@@ -68,6 +81,7 @@ export default async function NovoEnvelopePage() {
       <NovoEnvelope
         userLogin={session.login}
         colaboradores={colaboradoresOpts}
+        advogados={advogadosOpts}
         clientes={clientesOpts}
         modelos={modelosOpts}
       />

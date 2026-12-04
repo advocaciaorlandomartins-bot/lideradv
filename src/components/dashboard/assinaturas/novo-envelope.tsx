@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { salvarEnvelopeAction } from "@/lib/assinaturas-actions";
 import {
@@ -41,11 +41,15 @@ interface ModeloOpt {
   categoria: string | null;
   requerResponsavelLegal: boolean;
   perguntasExtras: PerguntaExtra[];
+  /** Tem bloco signatureLineAdvogados (linha de assinatura por advogado). */
+  temAssinaturaAdvogados: boolean;
 }
 
 interface Props {
   userLogin: string;
   colaboradores: { id: string; nome: string; email: string }[];
+  /** Advogados ativos com OAB completa — mesmo critério de {{advogados}}. */
+  advogados: { id: string; nome: string; email: string }[];
   clientes: {
     id: string;
     nome: string;
@@ -190,6 +194,7 @@ function StepBar({ step }: { step: number }) {
 export default function NovoEnvelope({
   userLogin,
   colaboradores,
+  advogados,
   clientes,
   modelos,
 }: Props) {
@@ -237,6 +242,82 @@ export default function NovoEnvelope({
 
   // Step 3
   const [assinantes, setAssinantes] = useState<Assinante[]>([]);
+
+  // Documentos selecionados incluem algum com signatureLineAdvogados — essa
+  // é a lista "oficial" citada no texto (todos os advogados ativos), mas
+  // quem de fato PRECISA assinar pode ser um subconjunto (ex: só quem está
+  // levando o caso) — daí a checklist abaixo em vez de adicionar todos sem
+  // perguntar.
+  const precisaAssinaturaAdvogados = modelos.some(
+    (m) => modelosSelecionados.includes(m.id) && m.temAssinaturaAdvogados
+  );
+
+  // Pré-marca todos os advogados ativos na primeira vez que a checklist
+  // aparece (reflete o texto do documento, que já cita todos) — só uma vez
+  // por envelope, pra não reencher sozinho depois que o usuário desmarcar
+  // alguém.
+  const advogadosPrePopulados = useRef(false);
+  useEffect(() => {
+    if (!precisaAssinaturaAdvogados || advogadosPrePopulados.current) return;
+    advogadosPrePopulados.current = true;
+    setAssinantes((prev) => {
+      const jaTem = new Set(
+        prev
+          .filter((a) => a.tipo === "colaborador")
+          .map((a) => a.refId)
+          .filter(Boolean)
+      );
+      const novos = advogados
+        .filter((adv) => adv.email && !jaTem.has(adv.id))
+        .map(
+          (adv): Assinante => ({
+            key: uid(),
+            tipo: "colaborador",
+            nome: adv.nome,
+            email: adv.email,
+            papel: "assinante",
+            valEmail: true,
+            valSelfie: false,
+            valDocumento: false,
+            valAssinaturaDesenhada: false,
+            refId: adv.id,
+          })
+        );
+      return novos.length > 0 ? [...prev, ...novos] : prev;
+    });
+  }, [precisaAssinaturaAdvogados, advogados]);
+
+  function toggleAdvogadoAssinante(adv: {
+    id: string;
+    nome: string;
+    email: string;
+  }) {
+    setAssinantes((prev) => {
+      const existe = prev.some(
+        (a) => a.tipo === "colaborador" && a.refId === adv.id
+      );
+      if (existe) {
+        return prev.filter(
+          (a) => !(a.tipo === "colaborador" && a.refId === adv.id)
+        );
+      }
+      return [
+        ...prev,
+        {
+          key: uid(),
+          tipo: "colaborador",
+          nome: adv.nome,
+          email: adv.email,
+          papel: "assinante",
+          valEmail: true,
+          valSelfie: false,
+          valDocumento: false,
+          valAssinaturaDesenhada: false,
+          refId: adv.id,
+        },
+      ];
+    });
+  }
   const [newTipo, setNewTipo] = useState<SigTipo>("eu_mesmo");
   const [newNome, setNewNome] = useState("");
   const [newEmail, setNewEmail] = useState("");
@@ -670,6 +751,65 @@ export default function NovoEnvelope({
           <h2 className="font-heading text-lg font-semibold text-fg">
             Assinantes
           </h2>
+
+          {/* Checklist de advogados — só aparece se algum modelo selecionado
+              tiver signatureLineAdvogados. Todos marcados por padrão
+              (reflete o texto do documento); desmarcar remove do envelope
+              sem remover do texto. */}
+          {precisaAssinaturaAdvogados && (
+            <div className="rounded-xl border border-border bg-slate-50 p-4 space-y-2">
+              <p className="font-body text-sm font-semibold text-fg">
+                Quais advogados assinam este documento?
+              </p>
+              <p className="-mt-1 font-body text-xs text-muted">
+                O texto cita todos os advogados ativos — marque só quem precisa
+                assinar este envelope específico.
+              </p>
+              {advogados.length === 0 ? (
+                <p className="font-body text-xs text-muted">
+                  Nenhum advogado ativo com OAB cadastrada.
+                </p>
+              ) : (
+                <ul className="space-y-1.5 pt-1">
+                  {advogados.map((adv) => {
+                    const marcado = assinantes.some(
+                      (a) => a.tipo === "colaborador" && a.refId === adv.id
+                    );
+                    return (
+                      <li key={adv.id}>
+                        <label
+                          className={`flex items-center gap-3 rounded-lg border px-3 py-2 ${
+                            adv.email
+                              ? "cursor-pointer"
+                              : "cursor-not-allowed opacity-60"
+                          } ${marcado ? "border-primary bg-primary/5" : "border-border bg-white"}`}
+                          title={
+                            adv.email
+                              ? undefined
+                              : "Sem e-mail cadastrado — não é possível adicionar como assinante"
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            checked={marcado}
+                            disabled={!adv.email}
+                            onChange={() => toggleAdvogadoAssinante(adv)}
+                            className="h-4 w-4 rounded border-border text-primary focus:ring-primary/30"
+                          />
+                          <span className="font-body text-sm text-fg">
+                            {adv.nome}
+                          </span>
+                          <span className="font-body text-xs text-muted">
+                            {adv.email || "sem e-mail cadastrado"}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
 
           {/* Existing signers list */}
           {assinantes.length > 0 && (

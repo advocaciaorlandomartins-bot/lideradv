@@ -177,6 +177,12 @@ Monitoramento automático de publicações e intimações judiciais. 4 abas:
 - "Aguardando resultado" (checkbox ao lançar uma receita): pra honorário combinado mas cujo valor final só se sabe quando sair o resultado (judicial/administrativo) — fica sem data de vencimento, listado numa seção separada em Lançamentos. Botão "Registrar resultado" reabre o lançamento com o detalhamento originalmente combinado (percentual, retroativo, salários) pré-preenchido, pra ajustar só o que mudou; ao salvar, cancela o "aguardando" e cria o lançamento final. Botão "Corrigir valor combinado" edita o valor/categoria do próprio lançamento aguardando, sem mudar o status
 - Reagendar vencimento em massa: na ficha do cliente (aba Financeiro), marcar os lançamentos pendentes desejados (ou "Selecionar todos os pendentes") e usar a barra flutuante "Reagendar N selecionados" com a nova data — não afeta lançamentos já pagos/cancelados. Fora da tela, dá pra pedir direto à Íris (ex: "reagenda todos os lançamentos pendentes do cliente X pra dia 10/12", opcionalmente só receitas ou só despesas)
 
+## CALCULADORAS (menu: Negócios → Calculadoras)
+- Juros simples e compostos (capital, taxa por período, número de períodos) e honorários (percentual sobre valor, valor fixo, êxito — percentual sobre valor obtido), todos com opção de parcelas
+- Sempre mostra a fórmula usada, o passo a passo e o aviso "resultado de apoio, confira antes de usar" — não é cálculo oficial nem documento
+- Botão "Salvar na ficha do cliente" (opcional, precisa pesquisar e escolher o cliente) grava o cálculo pra consulta depois, visível na aba Financeiro da ficha do cliente ("Cálculos salvos"); também dá pra salvar sem vincular a nenhum cliente
+- NÃO inclui cálculo previdenciário (CNIS, RMI, tempo de contribuição) — isso é um módulo diferente, ainda não existe
+
 ## MEU FINANCEIRO (menu: Equipe → Meu Financeiro)
 - Visão financeira pessoal do colaborador logado
 - Exibe: lançamentos pessoais, todos os processos ativos do colaborador (com a comissão calculada pela fase, ou "Não cadastrado"/"Lançado"), honorários aguardando resultado, fluxo do mês

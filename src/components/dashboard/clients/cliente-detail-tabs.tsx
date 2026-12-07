@@ -45,10 +45,12 @@ import InssProcessarModal from "./inss-processar-modal";
 import JudicialProcessarModal from "./judicial-processar-modal";
 import ClienteInssTab from "./cliente-inss-tab";
 import DadoMascarado from "./dado-mascarado";
+import CalculosSalvosSection from "./calculos-salvos-section";
 import { toggleBloquearMensagensAction } from "@/lib/client-actions";
 import type { Controle } from "@/lib/controles-types";
 import type { HistoricoRegistro } from "@/lib/processo-full-db";
 import type { Compromisso } from "@/lib/compromissos-db";
+import type { CalculoFinanceiroSalvo } from "@/lib/calculos-financeiros-db";
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -458,6 +460,7 @@ interface Props {
   cpfMascarado?: string | null;
   telefoneMascarado?: string | null;
   emailMascarado?: string | null;
+  calculosSalvos?: CalculoFinanceiroSalvo[];
 }
 
 export default function ClienteDetailTabs({
@@ -478,6 +481,7 @@ export default function ClienteDetailTabs({
   cpfMascarado = null,
   telefoneMascarado = null,
   emailMascarado = null,
+  calculosSalvos = [],
 }: Props) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "geral");
   const tabsVisiveis = podeVerFinanceiro
@@ -1290,6 +1294,7 @@ export default function ClienteDetailTabs({
             processoId={processoIdFiltro}
           />
           <ClientAguardandoSection clientId={client.id} items={aguardando} />
+          <CalculosSalvosSection calculos={calculosSalvos} />
           <BloquearMensagensToggle
             clientId={client.id}
             inicial={client.bloquear_mensagens ?? false}

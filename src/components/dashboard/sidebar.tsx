@@ -35,6 +35,7 @@ import {
   BellAlertIcon,
   CurrencyIcon,
   TrophyIcon,
+  CalculatorIcon,
 } from "@/components/icons";
 import { hasPermission } from "@/lib/permissoes";
 import type { SessionUser } from "@/lib/session";
@@ -113,6 +114,12 @@ const GROUPS: {
         icon: BanknotesIcon,
         label: "Financeiro",
         modulo: "financeiro",
+      },
+      {
+        href: "/dashboard/calculadoras",
+        icon: CalculatorIcon,
+        label: "Calculadoras",
+        modulo: null,
       },
     ],
   },

@@ -480,5 +480,31 @@ export async function rodarMigrations(): Promise<
     `
   );
 
+  // Calculadoras financeiras (PrazoPREV comando 3) — cálculo em si é puro
+  // (calculos-financeiros.ts), essa tabela só guarda o resultado salvo na
+  // ficha do cliente, pra consultar depois. cliente_id é opcional: a
+  // calculadora também pode ser usada sem salvar em nenhum cliente.
+  await run(
+    "calculos_financeiros",
+    () => sql`
+      CREATE TABLE IF NOT EXISTS calculos_financeiros (
+        id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        cliente_id  UUID REFERENCES clients(id) ON DELETE CASCADE,
+        tipo        TEXT NOT NULL,
+        entrada     JSONB NOT NULL,
+        resultado   JSONB NOT NULL,
+        criado_por  TEXT NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+  );
+  await run(
+    "calculos_financeiros_idx_cliente",
+    () => sql`
+      CREATE INDEX IF NOT EXISTS idx_calculos_financeiros_cliente
+      ON calculos_financeiros (cliente_id, created_at DESC)
+    `
+  );
+
   return migrations;
 }

@@ -5,6 +5,7 @@ import { getModelosAtivos } from "@/lib/modelos-db";
 import { getControlesByCliente } from "@/lib/controles-db";
 import { getHistoricoByCliente } from "@/lib/processo-full-db";
 import { getCompromissosByCliente } from "@/lib/compromissos-db";
+import { getCalculosByCliente } from "@/lib/calculos-financeiros-db";
 import { mascararCpf, mascararTelefone, mascararEmail } from "@/lib/mascarar";
 
 export const metadata = { title: "Cliente — LiderAdv" };
@@ -103,6 +104,7 @@ export default async function ClienteDetailPage({
     controlesInss,
     historicoInss,
     compromissosInss,
+    calculosSalvos,
   ] = await Promise.all([
     getClientFull(id),
     getProcessosByClientId(id),
@@ -121,6 +123,7 @@ export default async function ClienteDetailPage({
     getControlesByCliente(id),
     getHistoricoByCliente(id),
     getCompromissosByCliente(id),
+    getCalculosByCliente(id),
   ]);
   if (!client) notFound();
 
@@ -293,6 +296,7 @@ export default async function ClienteDetailPage({
         cpfMascarado={mascararCpf(client.doc)}
         telefoneMascarado={mascararTelefone(client.phone)}
         emailMascarado={mascararEmail(client.email)}
+        calculosSalvos={calculosSalvos}
       />
 
       {/* LGPD — only for Administrador */}

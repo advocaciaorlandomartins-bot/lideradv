@@ -212,6 +212,7 @@ Monitoramento automático de publicações e intimações judiciais. 4 abas:
 
 ## PDFs (menu: Documentos → PDFs)
 - 8 ferramentas: Comprimir · Dividir · Converter imagens em PDF · Juntar · Remover senha · Proteger · Dividir por tipo de documento (IA) · Converter PDF em imagens
+- Comprimir, Dividir e Juntar rodam 100% no navegador do usuário (biblioteca pdf-lib no cliente) — o arquivo nunca é enviado a nenhum servidor, nem o do LiderAdv. As demais (Remover senha, Proteger, Dividir por tipo de documento IA, Converter imagens) processam no servidor, pois exigem recursos que não dão pra fazer só no navegador
 
 ## MINHAS TAREFAS (menu: Equipe → Minhas Tarefas)
 - Kanban pessoal com colunas: "Pendentes" · "Em Andamento" · "Concluídas"

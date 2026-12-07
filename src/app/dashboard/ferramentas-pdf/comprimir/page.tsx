@@ -59,15 +59,13 @@ async function recompressJpeg(
               resolve(null);
               return;
             }
-            resultBlob
-              .arrayBuffer()
-              .then((buf) =>
-                resolve({
-                  data: new Uint8Array(buf),
-                  width: destW,
-                  height: destH,
-                })
-              );
+            resultBlob.arrayBuffer().then((buf) =>
+              resolve({
+                data: new Uint8Array(buf),
+                width: destW,
+                height: destH,
+              })
+            );
           },
           "image/jpeg",
           quality
@@ -286,7 +284,8 @@ export default function ComprimirPage() {
               Comprimir PDFs
             </h1>
             <p style={{ fontSize: 14, color: "#666", margin: 0 }}>
-              Compressão local no navegador — sem limite de tamanho, sem upload
+              Processado localmente no navegador — o arquivo não sai do seu
+              computador
             </p>
           </div>
         </div>

@@ -34,6 +34,7 @@ import {
   PlusIcon,
   ArrowRightIcon,
   InboxArrowDownIcon,
+  ClipboardListIcon,
 } from "@/components/icons";
 import ClientDebitsSection from "./client-debits-section";
 import ClientAguardandoSection from "./client-aguardando-section";
@@ -42,7 +43,12 @@ import GerarDocumentoButton from "./gerar-documento-button";
 import InboundEmailTab from "./inbound-email-tab";
 import InssProcessarModal from "./inss-processar-modal";
 import JudicialProcessarModal from "./judicial-processar-modal";
+import ClienteInssTab from "./cliente-inss-tab";
+import DadoMascarado from "./dado-mascarado";
 import { toggleBloquearMensagensAction } from "@/lib/client-actions";
+import type { Controle } from "@/lib/controles-types";
+import type { HistoricoRegistro } from "@/lib/processo-full-db";
+import type { Compromisso } from "@/lib/compromissos-db";
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -261,7 +267,13 @@ function ChecklistClienteDerivado({
   );
 }
 
-type Tab = "geral" | "processos" | "financeiro" | "documentos" | "email";
+type Tab =
+  | "geral"
+  | "processos"
+  | "financeiro"
+  | "documentos"
+  | "email"
+  | "inss";
 
 const TABS: {
   key: Tab;
@@ -270,6 +282,7 @@ const TABS: {
 }[] = [
   { key: "geral", label: "Visão Geral", icon: UsersIcon },
   { key: "processos", label: "Processos", icon: FolderOpenIcon },
+  { key: "inss", label: "INSS", icon: ClipboardListIcon },
   { key: "financeiro", label: "Financeiro", icon: BanknotesIcon },
   { key: "documentos", label: "Documentos", icon: DocumentTextIcon },
   { key: "email", label: "E-mail Exclusivo", icon: InboxArrowDownIcon },
@@ -352,6 +365,7 @@ function InfoRow({
   label,
   value,
   suffix,
+  valueNode,
 }: {
   icon?: React.ComponentType<{ className?: string }>;
   label: string;
@@ -359,6 +373,9 @@ function InfoRow({
   /** Texto curto exibido ao lado do valor (ex: idade) — não entra no
       que o botão de copiar copia, só o valor principal copia limpo. */
   suffix?: string;
+  /** Substitui a exibição de `value` (ex: dado mascarado com botão de
+      revelar) — some o botão de copiar, que só faz sentido pro texto puro. */
+  valueNode?: React.ReactNode;
 }) {
   return (
     <div className="flex items-start gap-3">
@@ -369,14 +386,14 @@ function InfoRow({
         </p>
         <div className="mt-0.5 flex items-center gap-1">
           <p className="font-body text-sm text-fg break-words flex-1">
-            {value || "—"}
+            {valueNode ?? (value || "—")}
             {suffix && (
               <span className="ml-1.5 font-body text-xs font-semibold text-muted">
                 ({suffix})
               </span>
             )}
           </p>
-          <CopyButton value={value} />
+          {!valueNode && <CopyButton value={value} />}
         </div>
       </div>
     </div>
@@ -434,6 +451,13 @@ interface Props {
   modelos: ModeloDocumento[];
   /** Veio de "Financeiro" na ficha de um processo — pré-seleciona esse processo ao criar nova Receita/Despesa daqui. */
   processoIdFiltro?: string | null;
+  /** Dados da aba "INSS" (PrazoPREV comando 2) — já vêm agregados do servidor, sem telas duplicadas. */
+  controlesInss?: Controle[];
+  historicoInss?: HistoricoRegistro[];
+  compromissosInss?: Compromisso[];
+  cpfMascarado?: string | null;
+  telefoneMascarado?: string | null;
+  emailMascarado?: string | null;
 }
 
 export default function ClienteDetailTabs({
@@ -448,6 +472,12 @@ export default function ClienteDetailTabs({
   podeVerFinanceiro = true,
   modelos,
   processoIdFiltro = null,
+  controlesInss = [],
+  historicoInss = [],
+  compromissosInss = [],
+  cpfMascarado = null,
+  telefoneMascarado = null,
+  emailMascarado = null,
 }: Props) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "geral");
   const tabsVisiveis = podeVerFinanceiro
@@ -643,12 +673,41 @@ export default function ClienteDetailTabs({
           <div className="lg:col-span-3 grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* Contato */}
             <SectionCard title="Contato" cols={1}>
-              <InfoRow icon={MailIcon} label="E-mail" value={client.email} />
-              <InfoRow icon={PhoneIcon} label="Telefone" value={client.phone} />
+              <InfoRow
+                icon={MailIcon}
+                label="E-mail"
+                value={client.email}
+                valueNode={
+                  <DadoMascarado
+                    clienteId={client.id}
+                    campo="email"
+                    valorMascarado={emailMascarado}
+                  />
+                }
+              />
+              <InfoRow
+                icon={PhoneIcon}
+                label="Telefone"
+                value={client.phone}
+                valueNode={
+                  <DadoMascarado
+                    clienteId={client.id}
+                    campo="phone"
+                    valorMascarado={telefoneMascarado}
+                  />
+                }
+              />
               <InfoRow
                 icon={UsersIcon}
                 label={client.type === "PJ" ? "CNPJ" : "CPF"}
                 value={client.doc}
+                valueNode={
+                  <DadoMascarado
+                    clienteId={client.id}
+                    campo="doc"
+                    valorMascarado={cpfMascarado}
+                  />
+                }
               />
               {client.rg && (
                 <InfoRow
@@ -1338,6 +1397,19 @@ export default function ClienteDetailTabs({
             documents={documentos}
           />
         </div>
+      )}
+
+      {tab === "inss" && (
+        <ClienteInssTab
+          clienteId={client.id}
+          cpfMascarado={cpfMascarado}
+          telefoneMascarado={telefoneMascarado}
+          emailMascarado={emailMascarado}
+          processos={processes}
+          controles={controlesInss}
+          historico={historicoInss}
+          compromissos={compromissosInss}
+        />
       )}
 
       {inssModalAberto && (

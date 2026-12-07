@@ -72,6 +72,25 @@ export async function listarCompromissosPeriodo(
   return rows.map(mapRow);
 }
 
+/**
+ * Todos os compromissos de um cliente (qualquer responsável que criou),
+ * mais recentes primeiro — usado pra montar a timeline da aba "INSS" na
+ * ficha do cliente (PrazoPREV comando 2).
+ */
+export async function getCompromissosByCliente(
+  clienteId: string
+): Promise<Compromisso[]> {
+  const rows = await sql`
+    SELECT comp.*, cl.name AS cliente_nome, cl.id::text AS cliente_id
+    FROM compromissos comp
+    LEFT JOIN clients cl ON cl.id = comp.cliente_id
+    WHERE comp.cliente_id = ${clienteId}::uuid
+    ORDER BY comp.data_inicio DESC, comp.hora_inicio DESC NULLS LAST
+    LIMIT 200
+  `;
+  return rows.map(mapRow);
+}
+
 export async function listarCompromissosProximos(
   criadoPor: string,
   dias = 14

@@ -139,6 +139,33 @@ export async function getControles(
   };
 }
 
+/**
+ * Todos os controles (qualquer tipo) de um cliente, mais recentes primeiro
+ * — usado só pra montar a timeline da aba "INSS" na ficha do cliente
+ * (PrazoPREV comando 2), não tem paginação porque é leitura pontual de um
+ * cliente só.
+ */
+export async function getControlesByCliente(
+  clienteId: string
+): Promise<Controle[]> {
+  const rows = await sql`
+    SELECT
+      c.id::text, c.tipo, c.data_evento::text, c.descricao, c.status::text,
+      c.cliente_id::text,   cl.name AS cliente_nome,
+      c.processo_id::text,  p.numero AS processo_numero,
+      c.responsavel_id::text, u.login AS responsavel_login,
+      c.prioridade, c.fatal, c.pontos, c.publicacao_id, c.tipo_demanda, c.observacoes, c.prazo_interno::text, c.dados, c.checklist, c.created_at::text
+    FROM controles c
+    LEFT JOIN clients cl ON cl.id = c.cliente_id
+    LEFT JOIN processos p  ON p.id  = c.processo_id
+    LEFT JOIN usuarios u   ON u.id  = c.responsavel_id
+    WHERE c.cliente_id = ${clienteId}::uuid
+    ORDER BY c.data_evento DESC NULLS LAST, c.created_at DESC
+    LIMIT 200
+  `;
+  return rows.map(mapRow);
+}
+
 export async function getControleById(id: string): Promise<Controle | null> {
   const rows = await sql`
     SELECT

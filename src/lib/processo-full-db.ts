@@ -232,6 +232,38 @@ export async function getHistoricoByProcesso(
   }));
 }
 
+/**
+ * Todos os registros de histórico/"Linha do Tempo" de um cliente, de
+ * qualquer processo dele — usado pra montar a timeline da aba "INSS" na
+ * ficha do cliente (PrazoPREV comando 2), reaproveitando a mesma tabela
+ * `historico_registros` já usada na Linha do Tempo do processo (cada linha
+ * já guarda `client_id` desde sempre, só não era consultada por ele).
+ */
+export async function getHistoricoByCliente(
+  clienteId: string
+): Promise<HistoricoRegistro[]> {
+  const rows = await sql`
+    SELECT id::text, processo_id::text, client_id::text, texto, tipo,
+           to_char(data_referencia, 'DD/MM/YYYY') AS data_referencia,
+           situacao, destaque, created_at
+    FROM historico_registros
+    WHERE client_id = ${clienteId}::uuid
+    ORDER BY created_at DESC
+    LIMIT 200
+  `;
+  return rows.map((r) => ({
+    id: r.id,
+    processo_id: r.processo_id,
+    client_id: r.client_id ?? null,
+    texto: r.texto,
+    tipo: r.tipo,
+    data_referencia: r.data_referencia ?? null,
+    situacao: r.situacao ?? null,
+    destaque: r.destaque,
+    created_at_formatted: new Date(r.created_at).toLocaleDateString("pt-BR"),
+  }));
+}
+
 export async function getEventosByProcesso(
   processoId: string
 ): Promise<EventoControle[]> {

@@ -2,6 +2,10 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getClientFull, getCidsByCliente } from "@/lib/clients-db";
 import { getModelosAtivos } from "@/lib/modelos-db";
+import { getControlesByCliente } from "@/lib/controles-db";
+import { getHistoricoByCliente } from "@/lib/processo-full-db";
+import { getCompromissosByCliente } from "@/lib/compromissos-db";
+import { mascararCpf, mascararTelefone, mascararEmail } from "@/lib/mascarar";
 
 export const metadata = { title: "Cliente — LiderAdv" };
 import { getSession } from "@/lib/session";
@@ -71,6 +75,7 @@ export default async function ClienteDetailPage({
     "financeiro",
     "documentos",
     "email",
+    "inss",
   ] as const;
   type Tab = (typeof validTabs)[number];
   const tabPedida = validTabs.includes(tabParam as Tab)
@@ -95,6 +100,9 @@ export default async function ClienteDetailPage({
     catalogoEtiquetas,
     modelos,
     cids,
+    controlesInss,
+    historicoInss,
+    compromissosInss,
   ] = await Promise.all([
     getClientFull(id),
     getProcessosByClientId(id),
@@ -110,6 +118,9 @@ export default async function ClienteDetailPage({
     getCatalogoEtiquetas(),
     getModelosAtivos(),
     getCidsByCliente(id),
+    getControlesByCliente(id),
+    getHistoricoByCliente(id),
+    getCompromissosByCliente(id),
   ]);
   if (!client) notFound();
 
@@ -276,6 +287,12 @@ export default async function ClienteDetailPage({
         podeVerFinanceiro={podeVerFinanceiro}
         modelos={modelos}
         processoIdFiltro={processoIdFiltro ?? null}
+        controlesInss={controlesInss}
+        historicoInss={historicoInss}
+        compromissosInss={compromissosInss}
+        cpfMascarado={mascararCpf(client.doc)}
+        telefoneMascarado={mascararTelefone(client.phone)}
+        emailMascarado={mascararEmail(client.email)}
       />
 
       {/* LGPD — only for Administrador */}

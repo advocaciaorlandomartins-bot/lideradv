@@ -5,17 +5,20 @@ import ConfigForm from "./config-form";
 import MensagensSection from "./mensagens-section";
 import AgentesIaSection from "./agentes-ia-section";
 import FeriadosTab from "./feriados-tab";
+import PrazosInssTab from "./prazos-inss-tab";
 import {
   CogIcon,
   BellIcon,
   PauseCircleIcon,
   CalendarIcon,
+  ClipboardListIcon,
 } from "@/components/icons";
 import type { EscritorioConfig } from "@/lib/escritorio-db";
 import type { MensagensConfig } from "@/config/mensagens";
 import type { Feriado } from "@/lib/feriados-db";
+import type { ConfigPrazoInss } from "@/lib/prazos-inss-db";
 
-type Tab = "escritorio" | "mensagens" | "agentes" | "feriados";
+type Tab = "escritorio" | "mensagens" | "agentes" | "feriados" | "prazos_inss";
 
 interface TabMeta {
   key: Tab;
@@ -29,6 +32,7 @@ interface Props {
   mensagensConfig: MensagensConfig;
   agentesAtivos: boolean;
   feriados: Feriado[];
+  configPrazosInss: ConfigPrazoInss[];
 }
 
 const TABS: TabMeta[] = [
@@ -56,6 +60,12 @@ const TABS: TabMeta[] = [
     description: "Feriados locais (estadual/municipal)",
     icon: CalendarIcon,
   },
+  {
+    key: "prazos_inss",
+    label: "Prazos do INSS",
+    description: "Dias e contagem padrão por tipo de requerimento",
+    icon: ClipboardListIcon,
+  },
 ];
 
 export default function ConfigTabs({
@@ -63,6 +73,7 @@ export default function ConfigTabs({
   mensagensConfig,
   agentesAtivos,
   feriados,
+  configPrazosInss,
 }: Props) {
   const [tab, setTab] = useState<Tab>("escritorio");
 
@@ -137,6 +148,7 @@ export default function ConfigTabs({
             <AgentesIaSection ativoInicial={agentesAtivos} />
           )}
           {tab === "feriados" && <FeriadosTab feriados={feriados} />}
+          {tab === "prazos_inss" && <PrazosInssTab config={configPrazosInss} />}
         </div>
       </div>
     </div>

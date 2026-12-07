@@ -28,18 +28,33 @@ interface Props {
   // data-limite; prazo_interno é só uma meta interna separada. Ver
   // controle-form.tsx.
   onAplicar: (dataFatal: string) => void;
+  // Pré-preenche dias/modo a partir da config de Configurações → Prazos do
+  // INSS (ver prazos-inss-db.ts) — null quando o escritório ainda não
+  // configurou esse tipo de requerimento, caso em que o usuário digita na
+  // mão, igual já funcionava antes desta config existir.
+  diasPadrao?: number | null;
+  modoPadrao?: "uteis" | "corridos" | null;
+  avisoSemConfig?: string | null;
 }
 
 /**
  * Painel "Calcular prazo fatal" — fica dentro do bloco Data de
- * ControleForm, só quando tipo === "prazos". Chama a API server-side
- * (/api/prazos/calcular) em vez de importar calcularPrazo/getCalendario
- * direto porque este é um client component e getCalendario lê o banco.
+ * ControleForm, quando tipo === "prazos" ou "prazos_inss". Chama a API
+ * server-side (/api/prazos/calcular) em vez de importar
+ * calcularPrazo/getCalendario direto porque este é um client component e
+ * getCalendario lê o banco.
  */
-export default function CalcularPrazoPanel({ onAplicar }: Props) {
+export default function CalcularPrazoPanel({
+  onAplicar,
+  diasPadrao,
+  modoPadrao,
+  avisoSemConfig,
+}: Props) {
   const [inicio, setInicio] = useState("");
-  const [dias, setDias] = useState("");
-  const [modo, setModo] = useState<"uteis" | "corridos">("uteis");
+  const [dias, setDias] = useState(
+    diasPadrao != null ? String(diasPadrao) : ""
+  );
+  const [modo, setModo] = useState<"uteis" | "corridos">(modoPadrao ?? "uteis");
   const [suspenderRecesso, setSuspenderRecesso] = useState(true);
   const [diasDesconsiderados, setDiasDesconsiderados] = useState<string[]>([]);
   const [resultado, setResultado] = useState<ResultadoPrazo | null>(null);
@@ -95,6 +110,11 @@ export default function CalcularPrazoPanel({ onAplicar }: Props) {
 
   return (
     <div className="rounded-lg border border-border bg-slate-50 p-4 space-y-3">
+      {avisoSemConfig && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 font-body text-xs text-amber-800">
+          {avisoSemConfig}
+        </p>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className={labelCls}>Início da contagem</label>

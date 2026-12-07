@@ -3,10 +3,12 @@ import Link from "next/link";
 import { ClipboardListIcon } from "@/components/icons";
 import { getSession } from "@/lib/session";
 import { hasPermission } from "@/lib/permissoes";
-import { getControles } from "@/lib/controles-db";
+import { getControles, getUsuariosForControle } from "@/lib/controles-db";
 import { getTipoConfig } from "@/lib/controles-types";
 import ControlesContent from "@/components/dashboard/controles/controles-content";
 import ControlesSectionNav from "@/components/dashboard/controles/section-nav";
+
+type Visualizacao = "lista" | "kanban" | "calendario";
 
 export const metadata = { title: "Controles — LiderAdv" };
 export const dynamic = "force-dynamic";
@@ -22,6 +24,7 @@ export default async function ControlesPage({
     rpp?: string;
     inicio?: string;
     fim?: string;
+    visualizacao?: string;
   }>;
 }) {
   const session = await getSession();
@@ -36,17 +39,48 @@ export default async function ControlesPage({
   const inicio = sp.inicio ?? "";
   const fim = sp.fim ?? "";
 
-  const { controles, total } = await getControles({
-    tipo,
-    status: status === "todos" ? null : status,
-    ordem,
-    pagina,
-    rpp,
-    inicio: inicio || null,
-    fim: fim || null,
-    verTodos: hasPermission(session, "controles_ver_todos", "ver"),
-    usuarioId: session.id,
-  });
+  // Kanban/Calendário só existem pro tipo "prazos_inss" — qualquer outro
+  // tipo (ou valor inválido na URL) sempre cai em "lista". Sem visualização
+  // explícita na URL, "prazos_inss" já abre direto no quadro (é o ponto
+  // principal do PrazoPREV), os demais continuam em lista como sempre.
+  const visualizacaoParam = sp.visualizacao ?? "";
+  const visualizacao: Visualizacao =
+    tipo === "prazos_inss" &&
+    (visualizacaoParam === "kanban" || visualizacaoParam === "calendario")
+      ? visualizacaoParam
+      : tipo === "prazos_inss" && visualizacaoParam === ""
+        ? "kanban"
+        : "lista";
+
+  const verTodos = hasPermission(session, "controles_ver_todos", "ver");
+
+  const [{ controles, total }, amplo, usuarios] = await Promise.all([
+    getControles({
+      tipo,
+      status: status === "todos" ? null : status,
+      ordem,
+      pagina,
+      rpp,
+      inicio: inicio || null,
+      fim: fim || null,
+      verTodos,
+      usuarioId: session.id,
+    }),
+    // Kanban e calendário agrupam por coluna/mês — precisam do conjunto
+    // pendente inteiro, não só a página de 20/50/100 da lista.
+    visualizacao !== "lista"
+      ? getControles({
+          tipo,
+          status: "pendente",
+          ordem: "asc",
+          pagina: 1,
+          rpp: 500,
+          verTodos,
+          usuarioId: session.id,
+        })
+      : null,
+    visualizacao !== "lista" ? getUsuariosForControle() : null,
+  ]);
 
   const tipoConfig = getTipoConfig(tipo);
 
@@ -95,6 +129,10 @@ export default async function ControlesPage({
         rpp={rpp}
         inicio={inicio}
         fim={fim}
+        visualizacao={visualizacao}
+        controlesAmplos={amplo?.controles ?? []}
+        usuariosParaReatribuir={usuarios ?? []}
+        isAdmin={hasPermission(session, "configuracoes", "editar")}
       />
     </div>
   );

@@ -13,7 +13,17 @@ import {
   getTipoConfig,
   type Controle,
   type StatusControle,
+  type UsuarioOption,
 } from "@/lib/controles-types";
+import {
+  getDaysRemaining,
+  urgenciaDoControle,
+  faixaLabel,
+  FAIXA_BADGE_CLASS,
+  FAIXA_BORDA_CLASS,
+} from "@/lib/controles-urgencia";
+import ControlesKanban from "./controles-kanban";
+import ControlesCalendario from "./controles-calendario";
 
 // ── Cores por tipo ────────────────────────────────────────────────────────────
 
@@ -83,14 +93,8 @@ function getTipoStyle(tipo: string) {
 }
 
 // ── Urgência ──────────────────────────────────────────────────────────────────
-
-function getDaysRemaining(dataEvento: string | null): number | null {
-  if (!dataEvento) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const target = new Date(dataEvento + "T00:00:00");
-  return Math.round((target.getTime() - today.getTime()) / 86400000);
-}
+// Régua de urgência (dias restantes → cor/texto) mora em controles-urgencia.ts,
+// compartilhada com o quadro Kanban e o calendário — nunca duplicada aqui.
 
 function UrgencyBadge({
   dataEvento,
@@ -99,40 +103,14 @@ function UrgencyBadge({
   dataEvento: string | null;
   status: StatusControle;
 }) {
-  if (status !== "pendente" || !dataEvento) return null;
-  const days = getDaysRemaining(dataEvento);
-  if (days === null) return null;
-
-  let cls = "";
-  let label = "";
-
-  if (days < 0) {
-    cls = "bg-red-100 text-red-700 border-red-300";
-    label = `Vencido ${Math.abs(days)}d`;
-  } else if (days === 0) {
-    cls = "bg-red-100 text-red-700 border-red-300";
-    label = "Hoje!";
-  } else if (days === 1) {
-    cls = "bg-orange-100 text-orange-700 border-orange-300";
-    label = "Amanhã";
-  } else if (days <= 3) {
-    cls = "bg-amber-100 text-amber-700 border-amber-300";
-    label = `${days}d`;
-  } else if (days <= 7) {
-    cls = "bg-blue-100 text-blue-700 border-blue-300";
-    label = `${days}d`;
-  } else if (days <= 30) {
-    cls = "bg-slate-100 text-slate-600 border-slate-300";
-    label = `${days}d`;
-  } else {
-    return null;
-  }
+  const urgencia = urgenciaDoControle(dataEvento, status);
+  if (!urgencia || urgencia.faixa === "longe") return null;
 
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 font-body text-[10px] font-bold ${cls}`}
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 font-body text-[10px] font-bold ${FAIXA_BADGE_CLASS[urgencia.faixa]}`}
     >
-      {label}
+      {faixaLabel(urgencia.dias, urgencia.faixa)}
     </span>
   );
 }
@@ -152,14 +130,9 @@ function urgencyRowBorder(
   dataEvento: string | null,
   status: StatusControle
 ): string {
-  if (status !== "pendente") return "border-l-2 border-l-transparent";
-  const days = getDaysRemaining(dataEvento);
-  if (days === null) return "border-l-2 border-l-transparent";
-  if (days < 0) return "border-l-4 border-l-red-500";
-  if (days <= 1) return "border-l-4 border-l-red-400";
-  if (days <= 3) return "border-l-4 border-l-amber-400";
-  if (days <= 7) return "border-l-4 border-l-blue-400";
-  return "border-l-2 border-l-transparent";
+  const urgencia = urgenciaDoControle(dataEvento, status);
+  if (!urgencia) return "border-l-2 border-l-transparent";
+  return FAIXA_BORDA_CLASS[urgencia.faixa];
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -272,6 +245,8 @@ function RowActions({ controle }: { controle: Controle }) {
 
 // ── Componente principal ──────────────────────────────────────────────────────
 
+type Visualizacao = "lista" | "kanban" | "calendario";
+
 interface Props {
   controles: Controle[];
   total: number;
@@ -282,6 +257,13 @@ interface Props {
   rpp: number;
   inicio: string;
   fim: string;
+  // Kanban/Calendário só existem pro tipo "prazos_inss" — quando ativos,
+  // `visualizacao` e `controlesAmplos` vêm preenchidos (o conjunto maior,
+  // não paginado, que esses dois modos precisam pra agrupar por coluna/mês).
+  visualizacao?: Visualizacao;
+  controlesAmplos?: Controle[];
+  usuariosParaReatribuir?: UsuarioOption[];
+  isAdmin?: boolean;
 }
 
 export default function ControlesContent({
@@ -294,6 +276,10 @@ export default function ControlesContent({
   rpp,
   inicio,
   fim,
+  visualizacao = "lista",
+  controlesAmplos = [],
+  usuariosParaReatribuir = [],
+  isAdmin = false,
 }: Props) {
   const router = useRouter();
   const sp = useSearchParams();
@@ -301,6 +287,7 @@ export default function ControlesContent({
   const tipoConfig = getTipoConfig(tipo);
   const tipoStyle = getTipoStyle(tipo);
   const totalPages = Math.ceil(total / rpp);
+  const temVisualizacoes = tipo === "prazos_inss";
 
   // Contagens rápidas da página atual (aproximado)
   const countAguardando = controles.filter(
@@ -369,450 +356,491 @@ export default function ControlesContent({
         })}
       </div>
 
-      {/* ── Painel principal ─────────────────────────────────────────────── */}
-      <div className="overflow-hidden rounded-xl border border-border bg-white shadow-sm">
-        {/* Cabeçalho do painel */}
-        <div className={`border-b border-border px-5 py-4 ${tipoStyle.bg}`}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Título + badges de contagem */}
-            <div className="flex flex-wrap items-center gap-3">
-              <h2
-                className={`font-heading text-base font-semibold ${tipoStyle.text}`}
-              >
-                {tipoConfig.label}
-              </h2>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-200 px-2.5 py-0.5 font-body text-[11px] font-semibold text-amber-800">
-                  {countAguardando} aguardando
-                </span>
-                {countUrgente > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-red-100 border border-red-200 px-2.5 py-0.5 font-body text-[11px] font-semibold text-red-700">
-                    ⚠ {countUrgente} urgente{countUrgente !== 1 ? "s" : ""}
+      {/* ── Alternância Lista/Kanban/Calendário — só existe pra Prazos do INSS ── */}
+      {temVisualizacoes && (
+        <div className="flex items-center gap-1.5">
+          {(
+            [
+              { key: "kanban", label: "Quadro" },
+              { key: "lista", label: "Lista" },
+              { key: "calendario", label: "Calendário" },
+            ] as { key: Visualizacao; label: string }[]
+          ).map((v) => (
+            <Link
+              key={v.key}
+              href={buildUrl({ visualizacao: v.key, pagina: 1 })}
+              className={`h-8 rounded-lg border px-3 font-body text-xs font-semibold transition-colors flex items-center ${
+                visualizacao === v.key
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-border bg-white text-fg hover:border-primary hover:text-primary"
+              }`}
+            >
+              {v.label}
+            </Link>
+          ))}
+        </div>
+      )}
+
+      {visualizacao === "kanban" && (
+        <ControlesKanban
+          controles={controlesAmplos}
+          usuarios={usuariosParaReatribuir}
+          isAdmin={isAdmin}
+        />
+      )}
+      {visualizacao === "calendario" && (
+        <ControlesCalendario controles={controlesAmplos} />
+      )}
+
+      {/* ── Painel principal (Lista) ─────────────────────────────────────── */}
+      {visualizacao === "lista" && (
+        <div className="overflow-hidden rounded-xl border border-border bg-white shadow-sm">
+          {/* Cabeçalho do painel */}
+          <div className={`border-b border-border px-5 py-4 ${tipoStyle.bg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Título + badges de contagem */}
+              <div className="flex flex-wrap items-center gap-3">
+                <h2
+                  className={`font-heading text-base font-semibold ${tipoStyle.text}`}
+                >
+                  {tipoConfig.label}
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-200 px-2.5 py-0.5 font-body text-[11px] font-semibold text-amber-800">
+                    {countAguardando} aguardando
                   </span>
+                  {countUrgente > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-red-100 border border-red-200 px-2.5 py-0.5 font-body text-[11px] font-semibold text-red-700">
+                      ⚠ {countUrgente} urgente{countUrgente !== 1 ? "s" : ""}
+                    </span>
+                  )}
+                  {countConcluido > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 font-body text-[11px] font-semibold text-emerald-800">
+                      {countConcluido} concluído
+                      {countConcluido !== 1 ? "s" : ""}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Controles da toolbar */}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Tags de filtro ativo */}
+                {status !== "pendente" && (
+                  <Link
+                    href={buildUrl({ status: "pendente", pagina: 1 })}
+                    className="inline-flex items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 font-body text-xs font-semibold text-fg hover:bg-slate-50"
+                  >
+                    {STATUS_OPTIONS.find((s) => s.key === status)?.label} ×
+                  </Link>
                 )}
-                {countConcluido > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 font-body text-[11px] font-semibold text-emerald-800">
-                    {countConcluido} concluído{countConcluido !== 1 ? "s" : ""}
-                  </span>
+                {inicio && (
+                  <Link
+                    href={buildUrl({ inicio: "", pagina: 1 })}
+                    className="inline-flex items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 font-body text-xs font-semibold text-fg hover:bg-slate-50"
+                  >
+                    Desde {formatDate(inicio)} ×
+                  </Link>
                 )}
+                {fim && (
+                  <Link
+                    href={buildUrl({ fim: "", pagina: 1 })}
+                    className="inline-flex items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 font-body text-xs font-semibold text-fg hover:bg-slate-50"
+                  >
+                    Até {formatDate(fim)} ×
+                  </Link>
+                )}
+
+                {/* Ordenação */}
+                <select
+                  value={ordem}
+                  onChange={(e) =>
+                    router.push(buildUrl({ ordem: e.target.value, pagina: 1 }))
+                  }
+                  className="h-8 cursor-pointer rounded-lg border border-border bg-white px-2 font-body text-xs text-fg outline-none focus:border-primary"
+                >
+                  <option value="asc">Mais próximos</option>
+                  <option value="desc">Mais distantes</option>
+                </select>
+
+                {/* Filtros */}
+                <button
+                  onClick={() => setShowFilter((v) => !v)}
+                  className={`h-8 rounded-lg border px-3 font-body text-xs font-semibold transition-colors cursor-pointer ${
+                    showFilter
+                      ? "border-primary bg-white text-primary"
+                      : "border-border bg-white text-fg hover:border-primary hover:text-primary"
+                  }`}
+                >
+                  {showFilter ? "✕ Fechar" : "⚙ Filtros"}
+                </button>
               </div>
             </div>
 
-            {/* Controles da toolbar */}
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Tags de filtro ativo */}
-              {status !== "pendente" && (
-                <Link
-                  href={buildUrl({ status: "pendente", pagina: 1 })}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 font-body text-xs font-semibold text-fg hover:bg-slate-50"
-                >
-                  {STATUS_OPTIONS.find((s) => s.key === status)?.label} ×
-                </Link>
-              )}
-              {inicio && (
-                <Link
-                  href={buildUrl({ inicio: "", pagina: 1 })}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 font-body text-xs font-semibold text-fg hover:bg-slate-50"
-                >
-                  Desde {formatDate(inicio)} ×
-                </Link>
-              )}
-              {fim && (
-                <Link
-                  href={buildUrl({ fim: "", pagina: 1 })}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 font-body text-xs font-semibold text-fg hover:bg-slate-50"
-                >
-                  Até {formatDate(fim)} ×
-                </Link>
-              )}
-
-              {/* Ordenação */}
-              <select
-                value={ordem}
-                onChange={(e) =>
-                  router.push(buildUrl({ ordem: e.target.value, pagina: 1 }))
-                }
-                className="h-8 cursor-pointer rounded-lg border border-border bg-white px-2 font-body text-xs text-fg outline-none focus:border-primary"
-              >
-                <option value="asc">Mais próximos</option>
-                <option value="desc">Mais distantes</option>
-              </select>
-
-              {/* Filtros */}
-              <button
-                onClick={() => setShowFilter((v) => !v)}
-                className={`h-8 rounded-lg border px-3 font-body text-xs font-semibold transition-colors cursor-pointer ${
-                  showFilter
-                    ? "border-primary bg-white text-primary"
-                    : "border-border bg-white text-fg hover:border-primary hover:text-primary"
-                }`}
-              >
-                {showFilter ? "✕ Fechar" : "⚙ Filtros"}
-              </button>
-            </div>
+            {/* Total */}
+            <p className="mt-2 font-body text-xs text-muted">
+              {total} registro{total !== 1 ? "s" : ""} encontrado
+              {total !== 1 ? "s" : ""}
+            </p>
           </div>
 
-          {/* Total */}
-          <p className="mt-2 font-body text-xs text-muted">
-            {total} registro{total !== 1 ? "s" : ""} encontrado
-            {total !== 1 ? "s" : ""}
-          </p>
-        </div>
-
-        {/* Painel de filtros */}
-        {showFilter && (
-          <form
-            onSubmit={applyFilter}
-            className="border-b border-border bg-slate-50 px-5 py-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
-          >
-            <div>
-              <label className="block font-body text-xs font-semibold text-fg mb-1">
-                Situação
-              </label>
-              <select
-                name="status"
-                defaultValue={status}
-                className="w-full h-9 rounded-lg border border-border bg-white px-2 font-body text-sm text-fg outline-none focus:border-primary"
-              >
-                {STATUS_OPTIONS.map((s) => (
-                  <option key={s.key} value={s.key}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block font-body text-xs font-semibold text-fg mb-1">
-                Data desde
-              </label>
-              <input
-                type="date"
-                name="inicio"
-                defaultValue={inicio}
-                className="w-full h-9 rounded-lg border border-border bg-white px-2 font-body text-sm text-fg outline-none focus:border-primary"
-              />
-            </div>
-            <div>
-              <label className="block font-body text-xs font-semibold text-fg mb-1">
-                Data até
-              </label>
-              <input
-                type="date"
-                name="fim"
-                defaultValue={fim}
-                className="w-full h-9 rounded-lg border border-border bg-white px-2 font-body text-sm text-fg outline-none focus:border-primary"
-              />
-            </div>
-            <div className="flex items-end gap-2">
-              <button
-                type="submit"
-                className="h-9 flex-1 rounded-lg bg-primary font-body text-sm font-semibold text-white hover:bg-primary/90 transition-colors cursor-pointer"
-              >
-                Aplicar
-              </button>
-              <Link
-                href={`/dashboard/controles?tipo=${tipo}`}
-                className="h-9 flex items-center rounded-lg border border-border bg-white px-3 font-body text-sm text-muted hover:text-fg transition-colors"
-              >
-                Limpar
-              </Link>
-            </div>
-          </form>
-        )}
-
-        {/* Tabela / Empty state */}
-        {controles.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 py-20 text-center">
-            <div
-              className={`flex h-14 w-14 items-center justify-center rounded-full ${tipoStyle.bg}`}
+          {/* Painel de filtros */}
+          {showFilter && (
+            <form
+              onSubmit={applyFilter}
+              className="border-b border-border bg-slate-50 px-5 py-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
             >
-              <span className={`text-2xl ${tipoStyle.dot}`}>📋</span>
-            </div>
-            <p className="font-heading text-base font-semibold text-fg">
-              Nenhum registro encontrado
-            </p>
-            <p className="font-body text-sm text-muted max-w-xs">
-              Nenhum controle de <strong>{tipoConfig.label}</strong> com os
-              filtros selecionados.
-            </p>
-            <div className="flex gap-2 mt-1">
-              <Link
-                href={`/dashboard/controles?tipo=${tipo}`}
-                className="h-9 flex items-center rounded-lg border border-border px-4 font-body text-sm text-muted hover:text-fg transition-colors"
-              >
-                Limpar filtros
-              </Link>
-              <Link
-                href={`/dashboard/controles/novo?tipo=${tipo}`}
-                className="h-9 flex items-center gap-1.5 rounded-lg bg-primary px-4 font-body text-sm font-semibold text-white hover:bg-primary/90 transition-colors"
-              >
-                + {tipoConfig.label_novo}
-              </Link>
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* ── Mobile card list (< md) ───────────────────────── */}
-            <div className="md:hidden divide-y divide-border">
-              {controles.map((c) => (
-                <div
-                  key={c.id}
-                  className={`px-4 py-3 ${urgencyRowBorder(c.data_evento, c.status)}`}
+              <div>
+                <label className="block font-body text-xs font-semibold text-fg mb-1">
+                  Situação
+                </label>
+                <select
+                  name="status"
+                  defaultValue={status}
+                  className="w-full h-9 rounded-lg border border-border bg-white px-2 font-body text-sm text-fg outline-none focus:border-primary"
                 >
-                  {/* Top row: date + urgency + status */}
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <div className="flex items-center gap-2">
-                      <p className="font-body text-sm font-semibold text-fg">
-                        {formatDate(c.data_evento)}
-                      </p>
-                      <UrgencyBadge
-                        dataEvento={c.data_evento}
-                        status={c.status}
-                      />
-                      {c.fatal && <FatalBadge />}
-                    </div>
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-body text-[11px] font-semibold ${STATUS_CONTROLE[c.status].color}`}
-                    >
-                      {STATUS_CONTROLE[c.status].label}
-                    </span>
-                  </div>
-                  {/* Description */}
-                  <p className="font-body text-sm text-fg mb-1 line-clamp-2">
-                    {c.descricao}
-                  </p>
-                  {/* Client / process / responsible */}
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mb-2">
-                    {c.cliente_nome && (
-                      <span className="font-body text-xs font-semibold text-primary">
-                        {c.cliente_nome}
-                      </span>
-                    )}
-                    {c.processo_numero && (
-                      <span className="font-body text-xs text-muted">
-                        {c.processo_numero}
-                      </span>
-                    )}
-                    {c.responsavel_login && (
-                      <span className="font-body text-xs text-muted">
-                        {c.responsavel_login}
-                      </span>
-                    )}
-                  </div>
-                  {/* Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <RowActions controle={c} />
-                  </div>
-                </div>
-              ))}
+                  {STATUS_OPTIONS.map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-body text-xs font-semibold text-fg mb-1">
+                  Data desde
+                </label>
+                <input
+                  type="date"
+                  name="inicio"
+                  defaultValue={inicio}
+                  className="w-full h-9 rounded-lg border border-border bg-white px-2 font-body text-sm text-fg outline-none focus:border-primary"
+                />
+              </div>
+              <div>
+                <label className="block font-body text-xs font-semibold text-fg mb-1">
+                  Data até
+                </label>
+                <input
+                  type="date"
+                  name="fim"
+                  defaultValue={fim}
+                  className="w-full h-9 rounded-lg border border-border bg-white px-2 font-body text-sm text-fg outline-none focus:border-primary"
+                />
+              </div>
+              <div className="flex items-end gap-2">
+                <button
+                  type="submit"
+                  className="h-9 flex-1 rounded-lg bg-primary font-body text-sm font-semibold text-white hover:bg-primary/90 transition-colors cursor-pointer"
+                >
+                  Aplicar
+                </button>
+                <Link
+                  href={`/dashboard/controles?tipo=${tipo}`}
+                  className="h-9 flex items-center rounded-lg border border-border bg-white px-3 font-body text-sm text-muted hover:text-fg transition-colors"
+                >
+                  Limpar
+                </Link>
+              </div>
+            </form>
+          )}
+
+          {/* Tabela / Empty state */}
+          {controles.length === 0 ? (
+            <div className="flex flex-col items-center gap-3 py-20 text-center">
+              <div
+                className={`flex h-14 w-14 items-center justify-center rounded-full ${tipoStyle.bg}`}
+              >
+                <span className={`text-2xl ${tipoStyle.dot}`}>📋</span>
+              </div>
+              <p className="font-heading text-base font-semibold text-fg">
+                Nenhum registro encontrado
+              </p>
+              <p className="font-body text-sm text-muted max-w-xs">
+                Nenhum controle de <strong>{tipoConfig.label}</strong> com os
+                filtros selecionados.
+              </p>
+              <div className="flex gap-2 mt-1">
+                <Link
+                  href={`/dashboard/controles?tipo=${tipo}`}
+                  className="h-9 flex items-center rounded-lg border border-border px-4 font-body text-sm text-muted hover:text-fg transition-colors"
+                >
+                  Limpar filtros
+                </Link>
+                <Link
+                  href={`/dashboard/controles/novo?tipo=${tipo}`}
+                  className="h-9 flex items-center gap-1.5 rounded-lg bg-primary px-4 font-body text-sm font-semibold text-white hover:bg-primary/90 transition-colors"
+                >
+                  + {tipoConfig.label_novo}
+                </Link>
+              </div>
             </div>
-
-            {/* ── Desktop table (≥ md) ──────────────────────────── */}
-            <div className="hidden overflow-x-auto md:block">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-border bg-slate-50/80">
-                    <th className="w-1 px-0 py-0" />{" "}
-                    {/* borda esquerda urgência */}
-                    <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted whitespace-nowrap">
-                      {tipoConfig.col_data}
-                    </th>
-                    <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
-                      {tipoConfig.col_evento}
-                    </th>
-                    <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
-                      Cliente / Processo
-                    </th>
-                    <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
-                      Responsável
-                    </th>
-                    <th className="px-4 py-3 text-center font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
-                      Status
-                    </th>
-                    <th className="px-4 py-3" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {controles.map((c) => (
-                    <tr
-                      key={c.id}
-                      onClick={() =>
-                        router.push(
-                          `/dashboard/controles/${c.id}/editar?tipo=${c.tipo}`
-                        )
-                      }
-                      className={`group cursor-pointer hover:bg-primary/5 transition-colors ${urgencyRowBorder(c.data_evento, c.status)}`}
-                    >
-                      {/* Borda urgência (visual) — a coluna vazia recebe a cor via border-left na tr */}
-                      <td className="w-0 p-0" />
-
-                      {/* Data + urgência */}
-                      <td className="px-4 py-3 whitespace-nowrap">
+          ) : (
+            <>
+              {/* ── Mobile card list (< md) ───────────────────────── */}
+              <div className="md:hidden divide-y divide-border">
+                {controles.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`px-4 py-3 ${urgencyRowBorder(c.data_evento, c.status)}`}
+                  >
+                    {/* Top row: date + urgency + status */}
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="flex items-center gap-2">
                         <p className="font-body text-sm font-semibold text-fg">
                           {formatDate(c.data_evento)}
                         </p>
-                        <div className="mt-0.5">
-                          <UrgencyBadge
-                            dataEvento={c.data_evento}
-                            status={c.status}
-                          />
-                        </div>
-                      </td>
+                        <UrgencyBadge
+                          dataEvento={c.data_evento}
+                          status={c.status}
+                        />
+                        {c.fatal && <FatalBadge />}
+                      </div>
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-body text-[11px] font-semibold ${STATUS_CONTROLE[c.status].color}`}
+                      >
+                        {STATUS_CONTROLE[c.status].label}
+                      </span>
+                    </div>
+                    {/* Description */}
+                    <p className="font-body text-sm text-fg mb-1 line-clamp-2">
+                      {c.descricao}
+                    </p>
+                    {/* Client / process / responsible */}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mb-2">
+                      {c.cliente_nome && (
+                        <span className="font-body text-xs font-semibold text-primary">
+                          {c.cliente_nome}
+                        </span>
+                      )}
+                      {c.processo_numero && (
+                        <span className="font-body text-xs text-muted">
+                          {c.processo_numero}
+                        </span>
+                      )}
+                      {c.responsavel_login && (
+                        <span className="font-body text-xs text-muted">
+                          {c.responsavel_login}
+                        </span>
+                      )}
+                    </div>
+                    {/* Actions */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <RowActions controle={c} />
+                    </div>
+                  </div>
+                ))}
+              </div>
 
-                      {/* Descrição */}
-                      <td className="px-4 py-3 max-w-xs">
-                        <p className="font-body text-sm text-fg line-clamp-2 group-hover:text-primary transition-colors">
-                          {c.descricao}
-                        </p>
-                        <div className="mt-0.5 flex flex-wrap gap-1">
-                          {c.fatal && <FatalBadge />}
-                          {c.tipo_demanda && (
-                            <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-body text-[10px] font-medium text-slate-600">
-                              {c.tipo_demanda}
+              {/* ── Desktop table (≥ md) ──────────────────────────── */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b border-border bg-slate-50/80">
+                      <th className="w-1 px-0 py-0" />{" "}
+                      {/* borda esquerda urgência */}
+                      <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted whitespace-nowrap">
+                        {tipoConfig.col_data}
+                      </th>
+                      <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
+                        {tipoConfig.col_evento}
+                      </th>
+                      <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
+                        Cliente / Processo
+                      </th>
+                      <th className="px-4 py-3 text-left font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
+                        Responsável
+                      </th>
+                      <th className="px-4 py-3 text-center font-body text-[11px] font-semibold uppercase tracking-wide text-muted">
+                        Status
+                      </th>
+                      <th className="px-4 py-3" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {controles.map((c) => (
+                      <tr
+                        key={c.id}
+                        onClick={() =>
+                          router.push(
+                            `/dashboard/controles/${c.id}/editar?tipo=${c.tipo}`
+                          )
+                        }
+                        className={`group cursor-pointer hover:bg-primary/5 transition-colors ${urgencyRowBorder(c.data_evento, c.status)}`}
+                      >
+                        {/* Borda urgência (visual) — a coluna vazia recebe a cor via border-left na tr */}
+                        <td className="w-0 p-0" />
+
+                        {/* Data + urgência */}
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <p className="font-body text-sm font-semibold text-fg">
+                            {formatDate(c.data_evento)}
+                          </p>
+                          <div className="mt-0.5">
+                            <UrgencyBadge
+                              dataEvento={c.data_evento}
+                              status={c.status}
+                            />
+                          </div>
+                        </td>
+
+                        {/* Descrição */}
+                        <td className="px-4 py-3 max-w-xs">
+                          <p className="font-body text-sm text-fg line-clamp-2 group-hover:text-primary transition-colors">
+                            {c.descricao}
+                          </p>
+                          <div className="mt-0.5 flex flex-wrap gap-1">
+                            {c.fatal && <FatalBadge />}
+                            {c.tipo_demanda && (
+                              <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-body text-[10px] font-medium text-slate-600">
+                                {c.tipo_demanda}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* Cliente / Processo */}
+                        <td className="px-4 py-3">
+                          {c.cliente_nome ? (
+                            <p className="font-body text-sm font-medium text-fg">
+                              {c.cliente_nome}
+                            </p>
+                          ) : (
+                            <p className="font-body text-sm text-muted">—</p>
+                          )}
+                          {c.processo_numero && (
+                            <p className="font-body text-xs text-muted mt-0.5">
+                              {c.processo_numero}
+                            </p>
+                          )}
+                        </td>
+
+                        {/* Responsável */}
+                        <td className="px-4 py-3">
+                          {c.responsavel_login ? (
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 font-body text-xs font-medium text-slate-700">
+                              <span className="h-4 w-4 flex-shrink-0 rounded-full bg-primary/20 text-center font-heading text-[9px] font-bold text-primary leading-4">
+                                {c.responsavel_login.charAt(0).toUpperCase()}
+                              </span>
+                              {c.responsavel_login}
+                            </span>
+                          ) : (
+                            <span className="font-body text-xs text-muted">
+                              —
                             </span>
                           )}
-                        </div>
-                      </td>
+                        </td>
 
-                      {/* Cliente / Processo */}
-                      <td className="px-4 py-3">
-                        {c.cliente_nome ? (
-                          <p className="font-body text-sm font-medium text-fg">
-                            {c.cliente_nome}
-                          </p>
-                        ) : (
-                          <p className="font-body text-sm text-muted">—</p>
-                        )}
-                        {c.processo_numero && (
-                          <p className="font-body text-xs text-muted mt-0.5">
-                            {c.processo_numero}
-                          </p>
-                        )}
-                      </td>
+                        {/* Status */}
+                        <td className="px-4 py-3 text-center">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-body text-[11px] font-semibold ${STATUS_CONTROLE[c.status].color}`}
+                          >
+                            {STATUS_CONTROLE[c.status].label}
+                          </span>
+                        </td>
 
-                      {/* Responsável */}
-                      <td className="px-4 py-3">
-                        {c.responsavel_login ? (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 font-body text-xs font-medium text-slate-700">
-                            <span className="h-4 w-4 flex-shrink-0 rounded-full bg-primary/20 text-center font-heading text-[9px] font-bold text-primary leading-4">
-                              {c.responsavel_login.charAt(0).toUpperCase()}
-                            </span>
-                            {c.responsavel_login}
+                        {/* Ações */}
+                        <td className="px-4 py-3">
+                          <RowActions controle={c} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {/* Paginação */}
+          {total > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3">
+              <div className="flex items-center gap-1">
+                <span className="mr-1 font-body text-xs text-muted">
+                  Exibir:
+                </span>
+                {[10, 20, 50].map((s) => (
+                  <Link
+                    key={s}
+                    href={buildUrl({ rpp: s, pagina: 1 })}
+                    className={`h-7 min-w-[2rem] rounded px-1.5 font-body text-xs transition-colors text-center ${rpp === s ? "bg-primary font-semibold text-white" : "text-muted hover:text-fg"}`}
+                  >
+                    {s}
+                  </Link>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <p className="mr-1 font-body text-xs text-muted">
+                  {(pagina - 1) * rpp + 1}–{Math.min(pagina * rpp, total)} de{" "}
+                  {total}
+                </p>
+                {totalPages > 1 && (
+                  <div className="flex items-center gap-1">
+                    <Link
+                      href={buildUrl({ pagina: 1 })}
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === 1 ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
+                    >
+                      «
+                    </Link>
+                    <Link
+                      href={buildUrl({ pagina: Math.max(1, pagina - 1) })}
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === 1 ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
+                    >
+                      ‹
+                    </Link>
+                    {(() => {
+                      const pages: (number | "…")[] = [];
+                      if (totalPages <= 7) {
+                        for (let i = 1; i <= totalPages; i++) pages.push(i);
+                      } else {
+                        const left = Math.max(2, pagina - 2);
+                        const right = Math.min(totalPages - 1, pagina + 2);
+                        pages.push(1);
+                        if (left > 2) pages.push("…");
+                        for (let i = left; i <= right; i++) pages.push(i);
+                        if (right < totalPages - 1) pages.push("…");
+                        pages.push(totalPages);
+                      }
+                      return pages.map((p, i) =>
+                        p === "…" ? (
+                          <span
+                            key={`ellipsis-${i}`}
+                            className="flex h-8 w-8 items-center justify-center font-body text-sm text-muted"
+                          >
+                            …
                           </span>
                         ) : (
-                          <span className="font-body text-xs text-muted">
-                            —
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Status */}
-                      <td className="px-4 py-3 text-center">
-                        <span
-                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-body text-[11px] font-semibold ${STATUS_CONTROLE[c.status].color}`}
-                        >
-                          {STATUS_CONTROLE[c.status].label}
-                        </span>
-                      </td>
-
-                      {/* Ações */}
-                      <td className="px-4 py-3">
-                        <RowActions controle={c} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                          <Link
+                            key={p}
+                            href={buildUrl({ pagina: p })}
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg font-body text-sm transition-colors ${p === pagina ? "bg-primary text-white font-semibold" : "border border-border text-muted hover:border-primary hover:text-primary"}`}
+                          >
+                            {p}
+                          </Link>
+                        )
+                      );
+                    })()}
+                    <Link
+                      href={buildUrl({
+                        pagina: Math.min(totalPages, pagina + 1),
+                      })}
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === totalPages ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
+                    >
+                      ›
+                    </Link>
+                    <Link
+                      href={buildUrl({ pagina: totalPages })}
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === totalPages ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
+                    >
+                      »
+                    </Link>
+                  </div>
+                )}
+              </div>
             </div>
-          </>
-        )}
-
-        {/* Paginação */}
-        {total > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3">
-            <div className="flex items-center gap-1">
-              <span className="mr-1 font-body text-xs text-muted">Exibir:</span>
-              {[10, 20, 50].map((s) => (
-                <Link
-                  key={s}
-                  href={buildUrl({ rpp: s, pagina: 1 })}
-                  className={`h-7 min-w-[2rem] rounded px-1.5 font-body text-xs transition-colors text-center ${rpp === s ? "bg-primary font-semibold text-white" : "text-muted hover:text-fg"}`}
-                >
-                  {s}
-                </Link>
-              ))}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <p className="mr-1 font-body text-xs text-muted">
-                {(pagina - 1) * rpp + 1}–{Math.min(pagina * rpp, total)} de{" "}
-                {total}
-              </p>
-              {totalPages > 1 && (
-                <div className="flex items-center gap-1">
-                  <Link
-                    href={buildUrl({ pagina: 1 })}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === 1 ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
-                  >
-                    «
-                  </Link>
-                  <Link
-                    href={buildUrl({ pagina: Math.max(1, pagina - 1) })}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === 1 ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
-                  >
-                    ‹
-                  </Link>
-                  {(() => {
-                    const pages: (number | "…")[] = [];
-                    if (totalPages <= 7) {
-                      for (let i = 1; i <= totalPages; i++) pages.push(i);
-                    } else {
-                      const left = Math.max(2, pagina - 2);
-                      const right = Math.min(totalPages - 1, pagina + 2);
-                      pages.push(1);
-                      if (left > 2) pages.push("…");
-                      for (let i = left; i <= right; i++) pages.push(i);
-                      if (right < totalPages - 1) pages.push("…");
-                      pages.push(totalPages);
-                    }
-                    return pages.map((p, i) =>
-                      p === "…" ? (
-                        <span
-                          key={`ellipsis-${i}`}
-                          className="flex h-8 w-8 items-center justify-center font-body text-sm text-muted"
-                        >
-                          …
-                        </span>
-                      ) : (
-                        <Link
-                          key={p}
-                          href={buildUrl({ pagina: p })}
-                          className={`flex h-8 w-8 items-center justify-center rounded-lg font-body text-sm transition-colors ${p === pagina ? "bg-primary text-white font-semibold" : "border border-border text-muted hover:border-primary hover:text-primary"}`}
-                        >
-                          {p}
-                        </Link>
-                      )
-                    );
-                  })()}
-                  <Link
-                    href={buildUrl({
-                      pagina: Math.min(totalPages, pagina + 1),
-                    })}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === totalPages ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
-                  >
-                    ›
-                  </Link>
-                  <Link
-                    href={buildUrl({ pagina: totalPages })}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg border font-body text-sm transition-colors ${pagina === totalPages ? "pointer-events-none border-border text-slate-300" : "border-border text-muted hover:border-primary hover:text-primary"}`}
-                  >
-                    »
-                  </Link>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

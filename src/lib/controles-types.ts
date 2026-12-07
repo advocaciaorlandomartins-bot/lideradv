@@ -14,6 +14,13 @@ export const TIPOS_CONTROLE = [
     label_novo: "Novo prazo",
   },
   {
+    key: "prazos_inss",
+    label: "Prazos do INSS",
+    col_data: "Prazo",
+    col_evento: "Requerimento",
+    label_novo: "Novo prazo do INSS",
+  },
+  {
     key: "pericias",
     label: "Perícias e Av. Sociais",
     col_data: "Data",
@@ -64,6 +71,15 @@ export const TIPOS_DEMANDA = [
   "Extrajudicial",
   "Consultiva",
 ] as const;
+
+export const TIPOS_REQUERIMENTO_INSS = [
+  { key: "exigencia", label: "Exigência" },
+  { key: "recurso", label: "Recurso" },
+  { key: "outro", label: "Outro" },
+] as const;
+
+export type TipoRequerimentoInss =
+  (typeof TIPOS_REQUERIMENTO_INSS)[number]["key"];
 
 export const STATUS_CONTROLE = {
   pendente: {

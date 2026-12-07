@@ -197,6 +197,21 @@ async function buildDadosImplantadosData(
   return hasDados ? JSON.stringify(dados) : null;
 }
 
+async function buildDadosPrazoInss(formData: FormData): Promise<string | null> {
+  const numeroRequerimento =
+    ((formData.get("numero_requerimento") as string) ?? "").trim() || null;
+  const tipoRequerimento =
+    ((formData.get("tipo_requerimento") as string) ?? "").trim() || null;
+
+  const dados: Record<string, string | null> = {
+    numero_requerimento: numeroRequerimento,
+    tipo_requerimento: tipoRequerimento,
+  };
+
+  const hasDados = Object.values(dados).some((v) => v !== null);
+  return hasDados ? JSON.stringify(dados) : null;
+}
+
 async function buildDadosPericia(formData: FormData): Promise<string | null> {
   const hora = ((formData.get("hora") as string) ?? "").trim() || null;
   const tipoPericia =
@@ -307,6 +322,8 @@ export async function createControleAction(
   try {
     if (tipo === "audiencias") dadosJson = await buildDadosAudiencia(formData);
     else if (tipo === "pericias") dadosJson = await buildDadosPericia(formData);
+    else if (tipo === "prazos_inss")
+      dadosJson = await buildDadosPrazoInss(formData);
     else if (tipo === "implantados-data")
       dadosJson = await buildDadosImplantadosData(
         formData,
@@ -611,6 +628,8 @@ export async function updateControleAction(
   try {
     if (tipo === "audiencias") dadosJson = await buildDadosAudiencia(formData);
     else if (tipo === "pericias") dadosJson = await buildDadosPericia(formData);
+    else if (tipo === "prazos_inss")
+      dadosJson = await buildDadosPrazoInss(formData);
     else if (tipo === "implantados-data")
       dadosJson = await buildDadosImplantadosData(
         formData,
@@ -725,6 +744,53 @@ export async function updateStatusControleAction(
     entidade: "controle",
     entidadeId: id,
     descricao: `Status → ${novoStatus}`,
+  });
+  revalidatePath("/dashboard/controles");
+  return {};
+}
+
+/** Adia a data do controle sem abrir o formulário completo — usado nos botões rápidos do quadro Kanban. */
+export async function adiarControleAction(
+  id: string,
+  novaData: string
+): Promise<{ error?: string }> {
+  const session = await getSession();
+  if (!session || !hasPermission(session, "controles", "editar"))
+    return { error: "Sem permissão." };
+  if (!(await podeAcessarControle(session, id)))
+    return { error: "Sem permissão." };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(novaData)) return { error: "Data inválida." };
+
+  await sql`UPDATE controles SET data_evento = ${novaData}::date, updated_at = NOW() WHERE id = ${id}::uuid`;
+  await logAction({
+    acao: "editar",
+    entidade: "controle",
+    entidadeId: id,
+    descricao: `Prazo adiado para ${novaData}`,
+  });
+  revalidatePath("/dashboard/controles");
+  return {};
+}
+
+/** Troca o responsável sem abrir o formulário completo — mesma regra do form completo: só administrador reatribui. */
+export async function reatribuirControleAction(
+  id: string,
+  novoResponsavelId: string | null
+): Promise<{ error?: string }> {
+  const session = await getSession();
+  if (!session || !hasPermission(session, "controles", "editar"))
+    return { error: "Sem permissão." };
+  if (!(await podeAcessarControle(session, id)))
+    return { error: "Sem permissão." };
+  if (!hasPermission(session, "configuracoes", "editar"))
+    return { error: "Só um administrador pode reatribuir." };
+
+  await sql`UPDATE controles SET responsavel_id = ${novoResponsavelId}::uuid, updated_at = NOW() WHERE id = ${id}::uuid`;
+  await logAction({
+    acao: "editar",
+    entidade: "controle",
+    entidadeId: id,
+    descricao: "Responsável reatribuído",
   });
   revalidatePath("/dashboard/controles");
   return {};

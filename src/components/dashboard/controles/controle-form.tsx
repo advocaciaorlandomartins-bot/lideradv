@@ -11,6 +11,7 @@ import {
 import { iniciarTimesheetAction } from "@/lib/timesheet";
 import {
   TIPOS_DEMANDA,
+  TIPOS_REQUERIMENTO_INSS,
   STATUS_CONTROLE,
   getTipoConfig,
   type Controle,
@@ -20,6 +21,7 @@ import {
   type LocalAudiencia,
 } from "@/lib/controles-types";
 import type { CargaColaborador } from "@/lib/controladoria-db";
+import type { ConfigPrazoInss } from "@/lib/prazos-inss-db";
 import ChecklistManager from "@/components/dashboard/controladoria/checklist-manager";
 import TimesheetHistory from "@/components/dashboard/controladoria/timesheet-history";
 import CalcularPrazoPanel from "@/components/dashboard/controles/calcular-prazo-panel";
@@ -179,6 +181,7 @@ interface Props {
   locais: LocalAudiencia[];
   locaisPericia: LocalAudiencia[];
   carga?: CargaColaborador[];
+  configPrazosInss?: ConfigPrazoInss[];
   prefill?: ControlePrefill;
   // Só administrador escolhe/reatribui o responsável — pra qualquer outro
   // usuário o campo fica travado (ele mesmo, ou quem já estava salvo, se
@@ -198,6 +201,7 @@ export default function ControleForm({
   locais,
   locaisPericia,
   carga = [],
+  configPrazosInss = [],
   prefill,
   isAdmin = false,
   meuNome,
@@ -272,7 +276,26 @@ export default function ControleForm({
   const isPericia = tipo === "pericias";
   const isImplantadosData = tipo === "implantados-data";
   const isDCB = tipo === "dcb";
+  const isPrazoInss = tipo === "prazos_inss";
   const hasHora = isAudiencia || isPericia;
+  const temCalculadoraPrazo = tipo === "prazos" || isPrazoInss;
+
+  // ── Requerimento do INSS: tipo (exigência/recurso/outro) decide qual
+  // config de dias/modo pré-preenche a calculadora (ver Configurações →
+  // Prazos do INSS). "Outro" nunca tem config — digita-se manualmente,
+  // igual ao tipo genérico "prazos".
+  const [tipoRequerimento, setTipoRequerimento] = useState(
+    savedDados?.tipo_requerimento ?? ""
+  );
+  const configDoRequerimento = configPrazosInss.find(
+    (c) => c.tipo_requerimento === tipoRequerimento
+  );
+  const avisoSemConfigInss =
+    isPrazoInss &&
+    (tipoRequerimento === "exigencia" || tipoRequerimento === "recurso") &&
+    !configDoRequerimento?.dias
+      ? `Nenhum prazo padrão configurado para ${tipoRequerimento === "exigencia" ? "Exigência" : "Recurso"} — confira o prazo no INSS e preencha manualmente abaixo. Configure o padrão em Configurações → Prazos do INSS.`
+      : null;
 
   const processosDoCliente = clienteId
     ? processos.filter((p) => p.cliente_id === clienteId)
@@ -494,6 +517,38 @@ export default function ControleForm({
             </div>
           )}
 
+          {/* ── Campos exclusivos: Prazos do INSS ── */}
+          {isPrazoInss && (
+            <>
+              <div>
+                <label className={labelCls}>Tipo de requerimento</label>
+                <select
+                  name="tipo_requerimento"
+                  value={tipoRequerimento}
+                  onChange={(e) => setTipoRequerimento(e.target.value)}
+                  className={selectCls}
+                >
+                  <option value="">— Selecione —</option>
+                  {TIPOS_REQUERIMENTO_INSS.map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Número do requerimento</label>
+                <input
+                  type="text"
+                  name="numero_requerimento"
+                  defaultValue={savedDados?.numero_requerimento ?? ""}
+                  placeholder="Ex: 123456789012"
+                  className={inputCls}
+                />
+              </div>
+            </>
+          )}
+
           {/* Data */}
           <div className={hasHora || isImplantadosData ? "" : "sm:col-span-2"}>
             <label className={labelCls}>{tipoConfig.col_data}</label>
@@ -505,10 +560,11 @@ export default function ControleForm({
                 onChange={(e) => setDataEvento(e.target.value)}
                 className={`${inputCls} min-w-0 flex-1 ${dataPassada ? "border-amber-400" : ""}`}
               />
-              {/* Em tipo='prazos', data_evento É a data-limite que o resto do
-                  sistema lê (urgência, controladoria, alertas) — por isso a
-                  calculadora aplica aqui, não em Prazo Interno. */}
-              {tipo === "prazos" && (
+              {/* Em tipo='prazos'/'prazos_inss', data_evento É a data-limite
+                  que o resto do sistema lê (urgência, controladoria,
+                  alertas) — por isso a calculadora aplica aqui, não em
+                  Prazo Interno. */}
+              {temCalculadoraPrazo && (
                 <button
                   type="button"
                   onClick={() => setMostrarCalculadoraPrazo((v) => !v)}
@@ -524,9 +580,15 @@ export default function ControleForm({
                 Data no passado — este controle será registrado como vencido.
               </p>
             )}
-            {tipo === "prazos" && mostrarCalculadoraPrazo && (
+            {temCalculadoraPrazo && mostrarCalculadoraPrazo && (
               <div className="mt-3">
-                <CalcularPrazoPanel onAplicar={setDataEvento} />
+                <CalcularPrazoPanel
+                  key={tipoRequerimento}
+                  onAplicar={setDataEvento}
+                  diasPadrao={configDoRequerimento?.dias ?? null}
+                  modoPadrao={configDoRequerimento?.modo ?? null}
+                  avisoSemConfig={avisoSemConfigInss}
+                />
               </div>
             )}
           </div>

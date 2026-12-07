@@ -462,5 +462,23 @@ export async function rodarMigrations(): Promise<
     `
   );
 
+  // Prazo padrão (dias + modo) por tipo de requerimento do INSS — PrazoPREV
+  // (comando 1). Vazio por padrão de propósito: nenhum prazo legal é
+  // inventado no código, o escritório preenche aqui depois de confirmar no
+  // INSS; até então a calculadora de prazo (mesmo motor de
+  // calcular-prazo.ts) continua exigindo digitar dias/modo na hora, igual
+  // já funciona hoje pro tipo "prazos" genérico.
+  await run(
+    "config_prazos_inss",
+    () => sql`
+      CREATE TABLE IF NOT EXISTS config_prazos_inss (
+        tipo_requerimento TEXT PRIMARY KEY CHECK (tipo_requerimento IN ('exigencia','recurso')),
+        dias INT CHECK (dias > 0),
+        modo TEXT CHECK (modo IN ('uteis','corridos')),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `
+  );
+
   return migrations;
 }

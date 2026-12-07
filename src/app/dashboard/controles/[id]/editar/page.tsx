@@ -17,6 +17,7 @@ import {
 } from "@/lib/controladoria-db";
 import { getColaboradorIdForUser } from "@/lib/usuarios-db";
 import { getTipoConfig } from "@/lib/controles-types";
+import { getConfigPrazosInss } from "@/lib/prazos-inss-db";
 import ControleForm from "@/components/dashboard/controles/controle-form";
 
 export const metadata = { title: "Editar Controle — LiderAdv" };
@@ -41,6 +42,7 @@ export default async function EditarControlePage({
     locaisPericia,
     carga,
     meuColaboradorId,
+    configPrazosInss,
   ] = await Promise.all([
     getControleById(id),
     getClientesForControle(),
@@ -50,6 +52,7 @@ export default async function EditarControlePage({
     getLocaisPericia(),
     getCargaColaboradores(),
     getColaboradorIdForUser(session.id),
+    getConfigPrazosInss(),
   ]);
   const cargaFiltrada = filtrarCargaPorPermissao(
     carga,
@@ -102,6 +105,7 @@ export default async function EditarControlePage({
         locais={locais}
         locaisPericia={locaisPericia}
         carga={cargaFiltrada}
+        configPrazosInss={configPrazosInss}
         isAdmin={hasPermission(session, "configuracoes", "editar")}
         meuNome={session.nome}
       />

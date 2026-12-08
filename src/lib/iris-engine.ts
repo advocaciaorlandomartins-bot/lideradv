@@ -10,6 +10,7 @@ import {
   executarFerramentaIris,
 } from "./iris-tools";
 import { LIDERADV_DOCS } from "./lideradv-docs";
+import { mascararTextoLivre } from "./mascarar-texto-livre";
 import { registrarUsoIA } from "./ia-uso-db";
 import {
   obterConversa,
@@ -222,10 +223,15 @@ ${LIDERADV_DOCS}`;
         continue;
       }
 
-      const reply = response.content
-        .filter((b) => b.type === "text")
-        .map((b) => (b as { type: "text"; text: string }).text)
-        .join("\n");
+      // Mascara CPF/telefone/e-mail que a Íris eventualmente tenha ecoado
+      // de um documento lido na conversa — nunca devolve nem persiste
+      // esses dados completos numa resposta de chat (PrazoPREV comando 5).
+      const reply = mascararTextoLivre(
+        response.content
+          .filter((b) => b.type === "text")
+          .map((b) => (b as { type: "text"; text: string }).text)
+          .join("\n")
+      );
 
       if (!conversaId) conversaId = await criarConversa(session.id, text);
       await inserirMensagem(

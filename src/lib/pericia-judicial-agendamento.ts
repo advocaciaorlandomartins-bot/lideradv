@@ -238,7 +238,10 @@ export async function criarNovoAgendamentoPericiaJudicial(
     return null;
   });
 
-  const [dRef, mRef, yRef] = opts.data.split("-");
+  // opts.data chega como YYYY-MM-DD (ver tipo acima) — desestruturar como
+  // [dRef, mRef, yRef] invertia a ordem e gerava "2026/12/30" em vez de
+  // "30/12/2026" na mensagem de WhatsApp.
+  const [yRef, mRef, dRef] = opts.data.split("-");
   const dataFormatada = `${dRef}/${mRef}/${yRef}`;
   const linhaProcesso = processoNumero
     ? `\n⚖️ Processo: ${processoNumero}`

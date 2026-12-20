@@ -17,9 +17,14 @@ const TIPOS: TipoRequerimentoInss[] = ["exigencia", "recurso"];
  * nunca como um prazo de 0 dias.
  */
 export async function getConfigPrazosInss(): Promise<ConfigPrazoInss[]> {
+  // Lida com a tabela ainda não existir nessa conta (migração roda via
+  // /api/db/migrate, manual, depois do deploy — pode ter uma janela em que
+  // o código já está no ar mas a tabela ainda não) sem derrubar as 3 telas
+  // que chamam isso dentro de Promise.all (Configurações, Controles
+  // novo/editar) — causa real de uma quebra em produção em 20/12/2026.
   const rows = await sql`
     SELECT tipo_requerimento, dias, modo FROM config_prazos_inss
-  `;
+  `.catch(() => []);
   const porTipo = new Map(rows.map((r) => [String(r.tipo_requerimento), r]));
   return TIPOS.map((tipo) => {
     const r = porTipo.get(tipo);

@@ -42,13 +42,18 @@ export async function salvarCalculoFinanceiro(data: {
 export async function getCalculosByCliente(
   clienteId: string
 ): Promise<CalculoFinanceiroSalvo[]> {
+  // Lida com a tabela ainda não existir nessa conta (migração roda via
+  // /api/db/migrate, manual, depois do deploy — pode ter uma janela em que
+  // o código já está no ar mas a tabela ainda não) sem derrubar a ficha
+  // inteira do cliente, que chama isso dentro de Promise.all — causa real
+  // de uma quebra em produção em 20/12/2026 (ficha de cliente inacessível).
   const rows = await sql`
     SELECT id::text, cliente_id::text, tipo, entrada, resultado, criado_por, created_at
     FROM calculos_financeiros
     WHERE cliente_id = ${clienteId}::uuid
     ORDER BY created_at DESC
     LIMIT 100
-  `;
+  `.catch(() => []);
   return rows.map((r) => ({
     id: String(r.id),
     cliente_id: r.cliente_id ? String(r.cliente_id) : null,

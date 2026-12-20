@@ -6,6 +6,13 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const CRONS = [
+  // Aplica migrações pendentes sozinho — antes dependia de um admin lembrar
+  // de abrir /api/db/migrate manualmente depois de cada deploy com tabela
+  // nova, e esquecer isso derrubou a ficha do cliente e Controles/
+  // Configurações inteiros em produção por dias (20/12/2026). Idempotente
+  // (CREATE TABLE IF NOT EXISTS), sem custo de IA — primeiro da lista pra
+  // qualquer coisa nova já existir antes dos crons seguintes rodarem.
+  "/api/db/migrate",
   "/api/cron/publicacoes",
   "/api/cron/prevbot-retries",
   "/api/cron/prazos",

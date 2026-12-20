@@ -6,6 +6,8 @@ import { getControlesByCliente } from "@/lib/controles-db";
 import { getHistoricoByCliente } from "@/lib/processo-full-db";
 import { getCompromissosByCliente } from "@/lib/compromissos-db";
 import { getCalculosByCliente } from "@/lib/calculos-financeiros-db";
+import { getTarefasAbertasByCliente } from "@/lib/processo-full-db";
+import { montarAvisosCliente } from "@/lib/avisos-cliente";
 import { mascararCpf, mascararTelefone, mascararEmail } from "@/lib/mascarar";
 
 export const metadata = { title: "Cliente — LiderAdv" };
@@ -105,6 +107,7 @@ export default async function ClienteDetailPage({
     historicoInss,
     compromissosInss,
     calculosSalvos,
+    tarefasAbertas,
   ] = await Promise.all([
     getClientFull(id),
     getProcessosByClientId(id),
@@ -124,8 +127,18 @@ export default async function ClienteDetailPage({
     getHistoricoByCliente(id),
     getCompromissosByCliente(id),
     getCalculosByCliente(id),
+    getTarefasAbertasByCliente(id),
   ]);
   if (!client) notFound();
+
+  // Visão Geral — aviso unificado de perícia/compromisso/controle/tarefa
+  // pendente (PrazoPREV comando — pedido do Orlando em 20/12/2026, caso
+  // real de uma perícia marcada que não aparecia em lugar nenhum da ficha).
+  const avisos = montarAvisosCliente(
+    compromissosInss,
+    controlesInss,
+    tarefasAbertas
+  );
 
   const podeEditarEtiquetas = hasPermission(session, "clientes", "editar");
   const podeCriarCategoriaNova = hasPermission(
@@ -297,6 +310,7 @@ export default async function ClienteDetailPage({
         telefoneMascarado={mascararTelefone(client.phone)}
         emailMascarado={mascararEmail(client.email)}
         calculosSalvos={calculosSalvos}
+        avisos={avisos}
       />
 
       {/* LGPD — only for Administrador */}

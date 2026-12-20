@@ -333,6 +333,46 @@ export async function getTarefasByProcesso(
   }));
 }
 
+export interface TarefaAbertaCliente {
+  id: string;
+  titulo: string;
+  prazoIso: string | null;
+  status: string;
+  processo_id: string;
+  processo_numero: string | null;
+}
+
+/**
+ * Tarefas de processo pendentes/em andamento do cliente, direto por
+ * `tarefas_processo.client_id` — usado na Visão Geral da ficha do cliente
+ * pra avisar de tarefa aberta, que até então não aparecia em lugar nenhum
+ * dessa tela (só compromisso/controle apareciam, e só na aba INSS).
+ */
+export async function getTarefasAbertasByCliente(
+  clienteId: string
+): Promise<TarefaAbertaCliente[]> {
+  const rows = await sql`
+    SELECT
+      t.id::text, t.titulo, t.status,
+      to_char(t.prazo, 'YYYY-MM-DD') AS prazo_iso,
+      t.processo_id::text, p.numero AS processo_numero
+    FROM tarefas_processo t
+    JOIN processos p ON p.id = t.processo_id
+    WHERE t.client_id = ${clienteId}::uuid
+      AND t.status IN ('Pendente', 'Em andamento')
+    ORDER BY t.prazo ASC NULLS LAST
+    LIMIT 50
+  `;
+  return rows.map((r) => ({
+    id: r.id,
+    titulo: r.titulo,
+    prazoIso: r.prazo_iso ?? null,
+    status: r.status,
+    processo_id: r.processo_id,
+    processo_numero: r.processo_numero ?? null,
+  }));
+}
+
 /**
  * Todas as pendências (documentos/ações faltando do cliente) ainda abertas
  * no escritório inteiro, das mais antigas pras mais novas — dá pra quem

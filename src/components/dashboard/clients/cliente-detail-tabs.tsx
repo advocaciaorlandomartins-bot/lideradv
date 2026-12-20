@@ -51,6 +51,7 @@ import type { Controle } from "@/lib/controles-types";
 import type { HistoricoRegistro } from "@/lib/processo-full-db";
 import type { Compromisso } from "@/lib/compromissos-db";
 import type { CalculoFinanceiroSalvo } from "@/lib/calculos-financeiros-db";
+import type { AvisoCliente } from "@/lib/avisos-cliente";
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -130,6 +131,88 @@ function BloquearMensagensToggle({
           {erro}
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Aviso unificado de perícia/compromisso/controle/tarefa pendente — a Visão
+ * Geral não mostrava nada disso antes (só apareciam, parcialmente, dentro da
+ * aba INSS), e uma perícia marcada passou despercebida ao abrir a ficha do
+ * cliente (achado do Orlando em 20/12/2026). Some sozinho quando não há
+ * nada pendente.
+ */
+function AvisosClienteBanner({
+  avisos,
+  onAbrirInss,
+}: {
+  avisos: AvisoCliente[];
+  onAbrirInss: () => void;
+}) {
+  if (avisos.length === 0) return null;
+
+  function formatarData(a: AvisoCliente) {
+    if (!a.dataIso) return null;
+    const dataFmt = new Date(a.dataIso + "T12:00:00").toLocaleDateString(
+      "pt-BR"
+    );
+    return a.hora ? `${dataFmt} às ${a.hora}` : dataFmt;
+  }
+
+  return (
+    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+      <div className="mb-3 flex items-center gap-2">
+        <AlertIcon className="h-4 w-4 text-amber-700" />
+        <p className="font-heading text-sm font-semibold text-amber-800">
+          Pendências deste cliente ({avisos.length})
+        </p>
+      </div>
+      <ul className="space-y-2">
+        {avisos.map((a) => {
+          const dataFmt = formatarData(a);
+          const classeBase =
+            "block w-full rounded-lg border px-3 py-2 text-left transition-colors hover:bg-white";
+          const classeStatus = a.atrasado
+            ? "border-red-200 bg-red-50"
+            : "border-amber-200/70 bg-white/60";
+          const conteudo = (
+            <>
+              <p className="font-body text-sm font-semibold text-fg">
+                {a.titulo}
+                {a.atrasado && (
+                  <span className="ml-2 rounded-full bg-red-100 px-1.5 py-0.5 font-body text-[10px] font-bold text-red-700">
+                    Atrasado
+                  </span>
+                )}
+              </p>
+              <p className="font-body text-xs text-muted">
+                {a.categoria}
+                {dataFmt ? ` · ${dataFmt}` : ""}
+              </p>
+            </>
+          );
+          return (
+            <li key={a.id}>
+              {a.tipo === "tarefa" && a.processoId ? (
+                <Link
+                  href={`/dashboard/processos/${a.processoId}`}
+                  className={`${classeBase} ${classeStatus}`}
+                >
+                  {conteudo}
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onAbrirInss}
+                  className={`${classeBase} ${classeStatus}`}
+                >
+                  {conteudo}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -461,6 +544,9 @@ interface Props {
   telefoneMascarado?: string | null;
   emailMascarado?: string | null;
   calculosSalvos?: CalculoFinanceiroSalvo[];
+  /** Perícia/compromisso/controle/tarefa pendente, já unificado no servidor —
+   * mostrado como aviso no topo da Visão Geral. */
+  avisos?: AvisoCliente[];
 }
 
 export default function ClienteDetailTabs({
@@ -482,6 +568,7 @@ export default function ClienteDetailTabs({
   telefoneMascarado = null,
   emailMascarado = null,
   calculosSalvos = [],
+  avisos = [],
 }: Props) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "geral");
   const tabsVisiveis = podeVerFinanceiro
@@ -539,6 +626,15 @@ export default function ClienteDetailTabs({
       {/* Tab content */}
       {tab === "geral" && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {avisos.length > 0 && (
+            <div className="lg:col-span-3">
+              <AvisosClienteBanner
+                avisos={avisos}
+                onAbrirInss={() => setTab("inss")}
+              />
+            </div>
+          )}
+
           {/* KPI cards */}
           <div className="lg:col-span-3">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

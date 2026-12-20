@@ -250,3 +250,40 @@ export async function deletarCompromissoAction(id: string): Promise<void> {
   revalidatePath("/dashboard");
   revalidatePath("/dashboard/agenda");
 }
+
+/**
+ * Dar baixa rápida (só muda o status, sem reabrir o formulário completo) —
+ * usado no banner de Pendências da ficha do cliente, que já tem tudo que
+ * esse compromisso precisa só pra ser concluído, sem pedir titulo/data de
+ * novo como `atualizarCompromissoAction` exige.
+ */
+export async function darBaixaCompromissoAction(
+  id: string
+): Promise<{ error?: string }> {
+  const session = await getSession();
+  if (!session || !hasPermission(session, "controles", "editar"))
+    return { error: "Sem permissão." };
+
+  if (!podeGerenciarTodosCompromissos(session.categoria)) {
+    const [row] = await sql`
+      SELECT criado_por FROM compromissos WHERE id = ${id}::uuid
+    `;
+    if (!row || row.criado_por !== session.login) {
+      return { error: "Sem permissão para concluir este compromisso." };
+    }
+  }
+
+  await sql`
+    UPDATE compromissos
+    SET status = 'concluido', atualizado_em = NOW()
+    WHERE id = ${id}::uuid
+  `;
+  // Compromisso já concluído não deve mais lembrar ninguém de comparecer.
+  await cancelarLembretesCompromisso(id, "compromisso_concluido").catch(
+    () => null
+  );
+
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/agenda");
+  return {};
+}

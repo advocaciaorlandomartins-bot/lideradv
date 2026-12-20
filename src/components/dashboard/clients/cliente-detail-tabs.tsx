@@ -52,6 +52,9 @@ import type { HistoricoRegistro } from "@/lib/processo-full-db";
 import type { Compromisso } from "@/lib/compromissos-db";
 import type { CalculoFinanceiroSalvo } from "@/lib/calculos-financeiros-db";
 import type { AvisoCliente } from "@/lib/avisos-cliente";
+import { darBaixaCompromissoAction } from "@/lib/compromissos-actions";
+import { updateStatusControleAction } from "@/lib/controles-actions";
+import { darBaixaTarefaProcessoAction } from "@/lib/processo-full-actions";
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -149,7 +152,11 @@ function AvisosClienteBanner({
   avisos: AvisoCliente[];
   onAbrirInss: () => void;
 }) {
-  if (avisos.length === 0) return null;
+  const [itens, setItens] = useState(avisos);
+  const [processandoId, setProcessandoId] = useState<string | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+
+  if (itens.length === 0) return null;
 
   function formatarData(a: AvisoCliente) {
     if (!a.dataIso) return null;
@@ -159,19 +166,42 @@ function AvisosClienteBanner({
     return a.hora ? `${dataFmt} às ${a.hora}` : dataFmt;
   }
 
+  // "Dar baixa" chama a action certa pra cada tipo — cada um vive numa
+  // tabela diferente, sem uma action genérica em comum (controle já tinha
+  // updateStatusControleAction, tarefa já tinha darBaixaTarefaProcessoAction;
+  // só faltava um equivalente pra compromisso).
+  async function darBaixa(a: AvisoCliente) {
+    setErro(null);
+    setProcessandoId(a.id);
+    const res =
+      a.tipo === "compromisso"
+        ? await darBaixaCompromissoAction(a.entidadeId)
+        : a.tipo === "controle"
+          ? await updateStatusControleAction(a.entidadeId, "concluido")
+          : a.processoId
+            ? await darBaixaTarefaProcessoAction(a.entidadeId, a.processoId)
+            : { error: "Tarefa sem processo vinculado." };
+    setProcessandoId(null);
+    if (res.error) {
+      setErro(res.error);
+      return;
+    }
+    setItens((prev) => prev.filter((x) => x.id !== a.id));
+  }
+
   return (
     <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
       <div className="mb-3 flex items-center gap-2">
         <AlertIcon className="h-4 w-4 text-amber-700" />
         <p className="font-heading text-sm font-semibold text-amber-800">
-          Pendências deste cliente ({avisos.length})
+          Pendências deste cliente ({itens.length})
         </p>
       </div>
       <ul className="space-y-2">
-        {avisos.map((a) => {
+        {itens.map((a) => {
           const dataFmt = formatarData(a);
           const classeBase =
-            "block w-full rounded-lg border px-3 py-2 text-left transition-colors hover:bg-white";
+            "block flex-1 min-w-0 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-white";
           const classeStatus = a.atrasado
             ? "border-red-200 bg-red-50"
             : "border-amber-200/70 bg-white/60";
@@ -192,7 +222,7 @@ function AvisosClienteBanner({
             </>
           );
           return (
-            <li key={a.id}>
+            <li key={a.id} className="flex items-stretch gap-2">
               {a.tipo === "tarefa" && a.processoId ? (
                 <Link
                   href={`/dashboard/processos/${a.processoId}`}
@@ -209,10 +239,24 @@ function AvisosClienteBanner({
                   {conteudo}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => darBaixa(a)}
+                disabled={processandoId === a.id}
+                title="Marcar como resolvido"
+                className="flex-shrink-0 rounded-lg border border-emerald-200 bg-white px-3 py-2 font-body text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 disabled:opacity-50"
+              >
+                {processandoId === a.id ? "..." : "Dar baixa"}
+              </button>
             </li>
           );
         })}
       </ul>
+      {erro && (
+        <p className="mt-2 font-body text-xs font-semibold text-red-600">
+          {erro}
+        </p>
+      )}
     </div>
   );
 }

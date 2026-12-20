@@ -9,6 +9,8 @@ export type TipoAvisoCliente = "compromisso" | "controle" | "tarefa";
 export interface AvisoCliente {
   id: string;
   tipo: TipoAvisoCliente;
+  /** id real da linha (sem o prefixo de `id`) — usado pra chamar a action de "dar baixa" certa. */
+  entidadeId: string;
   categoria: string;
   titulo: string;
   dataIso: string | null;
@@ -44,6 +46,7 @@ export function montarAvisosCliente(
     avisos.push({
       id: `compromisso-${c.id}`,
       tipo: "compromisso",
+      entidadeId: c.id,
       categoria: TIPO_LABELS_COMP[c.tipo] ?? c.tipo,
       titulo: c.titulo,
       dataIso: c.data_inicio || null,
@@ -59,6 +62,7 @@ export function montarAvisosCliente(
     avisos.push({
       id: `controle-${c.id}`,
       tipo: "controle",
+      entidadeId: c.id,
       categoria: getTipoConfig(c.tipo).label,
       titulo: c.descricao,
       dataIso: data,
@@ -73,6 +77,7 @@ export function montarAvisosCliente(
     avisos.push({
       id: `tarefa-${t.id}`,
       tipo: "tarefa",
+      entidadeId: t.id,
       categoria: t.processo_numero
         ? `Tarefa — processo ${t.processo_numero}`
         : "Tarefa",

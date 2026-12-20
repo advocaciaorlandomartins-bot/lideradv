@@ -15,6 +15,77 @@ import { createHistoricoRegistroAction } from "@/lib/processo-full-actions";
 import DadoMascarado from "./dado-mascarado";
 import { ClipboardListIcon, PlusIcon } from "@/components/icons";
 
+const ITENS_POR_PAGINA = 10;
+
+/** Paginação simples do Histórico — sem seletor de tamanho de página (lista
+ * já é só leitura, não precisa do controle completo de financeiro-content.tsx). */
+function PaginacaoHistorico({
+  pagina,
+  total,
+  onPagina,
+}: {
+  pagina: number;
+  total: number;
+  onPagina: (p: number) => void;
+}) {
+  const totalPaginas = Math.max(1, Math.ceil(total / ITENS_POR_PAGINA));
+  if (totalPaginas <= 1) return null;
+
+  function pageWindow(): (number | "…")[] {
+    if (totalPaginas <= 7)
+      return Array.from({ length: totalPaginas }, (_, i) => i + 1);
+    const left = Math.max(2, pagina - 2);
+    const right = Math.min(totalPaginas - 1, pagina + 2);
+    const acc: (number | "…")[] = [1];
+    if (left > 2) acc.push("…");
+    for (let i = left; i <= right; i++) acc.push(i);
+    if (right < totalPaginas - 1) acc.push("…");
+    acc.push(totalPaginas);
+    return acc;
+  }
+
+  return (
+    <div className="flex items-center justify-center gap-1 pt-1">
+      <button
+        onClick={() => onPagina(Math.max(1, pagina - 1))}
+        disabled={pagina === 1}
+        className="flex h-7 w-7 items-center justify-center rounded border border-border font-body text-sm text-muted transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        ‹
+      </button>
+      {pageWindow().map((n, i) =>
+        n === "…" ? (
+          <span
+            key={`ellipsis-${i}`}
+            className="flex h-7 w-7 items-center justify-center font-body text-xs text-muted"
+          >
+            …
+          </span>
+        ) : (
+          <button
+            key={n}
+            onClick={() => onPagina(n)}
+            className={`flex h-7 w-7 items-center justify-center rounded font-body text-xs transition-colors ${
+              pagina === n
+                ? "bg-primary font-semibold text-white"
+                : "border border-border text-muted hover:border-primary hover:text-primary"
+            }`}
+          >
+            {n}
+          </button>
+        )
+      )}
+      <button
+        onClick={() => onPagina(Math.min(totalPaginas, pagina + 1))}
+        disabled={pagina === totalPaginas}
+        className="flex h-7 w-7 items-center justify-center rounded border border-border font-body text-sm text-muted transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        ›
+      </button>
+    </div>
+  );
+}
+
 const CATEGORIA_META: Record<
   CategoriaTimelineInss,
   { label: string; cls: string }
@@ -197,9 +268,18 @@ export default function ClienteInssTab({
   compromissos: Compromisso[];
 }) {
   const [mostrarForm, setMostrarForm] = useState(false);
+  const [pagina, setPagina] = useState(1);
   const itens = useMemo(
     () => montarTimelineInss({ processos, controles, historico, compromissos }),
     [processos, controles, historico, compromissos]
+  );
+  const totalPaginas = Math.max(1, Math.ceil(itens.length / ITENS_POR_PAGINA));
+  // Clampa direto no render (sem efeito) — se a lista encolher (ex.: filtro
+  // futuro) e a página guardada não existir mais, cai na última válida.
+  const paginaAtual = Math.min(pagina, totalPaginas);
+  const itensPagina = itens.slice(
+    (paginaAtual - 1) * ITENS_POR_PAGINA,
+    paginaAtual * ITENS_POR_PAGINA
   );
 
   return (
@@ -285,7 +365,7 @@ export default function ClienteInssTab({
         </div>
       ) : (
         <ul className="space-y-2">
-          {itens.map((item) => {
+          {itensPagina.map((item) => {
             const meta = CATEGORIA_META[item.categoria];
             const conteudo = (
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-white p-3 transition-colors hover:bg-slate-50">
@@ -325,6 +405,12 @@ export default function ClienteInssTab({
           })}
         </ul>
       )}
+
+      <PaginacaoHistorico
+        pagina={paginaAtual}
+        total={itens.length}
+        onPagina={setPagina}
+      />
     </div>
   );
 }

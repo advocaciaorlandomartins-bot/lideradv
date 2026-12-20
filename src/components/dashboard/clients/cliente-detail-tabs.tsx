@@ -411,9 +411,9 @@ const TABS: {
 }[] = [
   { key: "geral", label: "Visão Geral", icon: UsersIcon },
   { key: "processos", label: "Processos", icon: FolderOpenIcon },
-  { key: "inss", label: "INSS", icon: ClipboardListIcon },
   { key: "financeiro", label: "Financeiro", icon: BanknotesIcon },
   { key: "documentos", label: "Documentos", icon: DocumentTextIcon },
+  { key: "inss", label: "INSS e JF", icon: ClipboardListIcon },
   { key: "email", label: "E-mail Exclusivo", icon: InboxArrowDownIcon },
 ];
 

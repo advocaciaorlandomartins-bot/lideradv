@@ -6,12 +6,12 @@ import { getPdfConfig, buildStyles, type PdfPageConfig } from "./pdf-config";
 
 // ── Shared helpers ────────────────────────────────────────────
 
-interface SharedProps {
+export interface SharedProps {
   config?: EscritorioConfig | null;
   logoData?: string | null;
 }
 
-function PageHeader({
+export function PageHeader({
   config,
   logoData,
   s,
@@ -41,7 +41,7 @@ function PageHeader({
   );
 }
 
-function PageFooter({
+export function PageFooter({
   config,
   date,
 }: SharedProps & { date: string; s: ReturnType<typeof buildStyles> }) {
@@ -52,7 +52,7 @@ function PageFooter({
 }
 
 // Signature block — structure only, font applied inline
-function SignatureBlock({
+export function SignatureBlock({
   lines,
   cfg,
 }: {
@@ -92,16 +92,16 @@ function formatAddress(c: ClientFull) {
 }
 
 /** Nome pra metadata "Autor" do PDF — respeita identificacao_ativo (não é só o cabeçalho/rodapé visível que precisa disso). */
-function authorName(config?: EscritorioConfig | null) {
+export function authorName(config?: EscritorioConfig | null) {
   if (config && !config.identificacao_ativo) return "Orlando Martins Advocacia";
   return config?.nome ?? "Orlando Martins Advocacia";
 }
 
-function lawyerName(config?: EscritorioConfig | null) {
+export function lawyerName(config?: EscritorioConfig | null) {
   if (config && !config.identificacao_ativo) return "ORLANDO MARTINS";
   return config?.nome?.toUpperCase() ?? "ORLANDO MARTINS";
 }
-function lawyerOab(config?: EscritorioConfig | null) {
+export function lawyerOab(config?: EscritorioConfig | null) {
   if (config && !config.identificacao_ativo) return "OAB/SP";
   return config?.oab ?? "OAB/SP";
 }

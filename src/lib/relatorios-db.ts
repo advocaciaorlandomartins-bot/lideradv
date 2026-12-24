@@ -419,6 +419,80 @@ export async function getClientesParaRecibo(): Promise<ClienteParaRecibo[]> {
   }));
 }
 
+export async function getClienteParaRecibo(
+  id: string
+): Promise<ClienteParaRecibo | null> {
+  const rows = await sql`
+    SELECT id::text, name, doc, phone, city, state, type,
+           menor_incapaz, responsavel_nome, responsavel_cpf, responsavel_parentesco
+    FROM clients
+    WHERE id = ${id}::uuid AND deleted_at IS NULL
+  `;
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    doc: r.doc ?? "",
+    phone: r.phone ?? "",
+    city: r.city ?? "",
+    state: r.state ?? "",
+    type: r.type ?? "PF",
+    menor_incapaz: r.menor_incapaz ?? false,
+    responsavel_nome: r.responsavel_nome ?? "",
+    responsavel_cpf: r.responsavel_cpf ?? "",
+    responsavel_parentesco: r.responsavel_parentesco ?? "",
+  };
+}
+
+// Mesma forma de getRelatorioByCliente, mas com incluirCancelados — usada
+// pelo PDF de Recibo/Quitação (ver /api/relatorios/recibo), que precisa
+// enxergar o desconto concedido (status='cancelado') igual a
+// getRelatorioLancamentos({ incluirCancelados: true }).
+export async function getLancamentosClienteRecibo(
+  clienteId: string,
+  opts: { incluirCancelados?: boolean } = {}
+): Promise<RelatorioLancamento[]> {
+  const incluirCancelados = opts.incluirCancelados ?? false;
+  const rows = await sql`
+    SELECT
+      l.id::text,
+      l.tipo,
+      l.categoria,
+      l.descricao,
+      l.valor,
+      l.status,
+      to_char(l.data_vencimento, 'DD/MM/YYYY') AS data_vencimento,
+      to_char(l.data_pagamento,  'DD/MM/YYYY') AS data_pagamento,
+      l.client_id::text,
+      c.name  AS client_name,
+      p.tipo_acao AS processo_tipo,
+      l.remuneracao_id::text,
+      l.created_at
+    FROM lancamentos l
+    LEFT JOIN clients   c ON c.id = l.client_id
+    LEFT JOIN processos p ON p.id = l.processo_id
+    WHERE l.client_id = ${clienteId}::uuid
+      AND (${incluirCancelados} OR l.status != 'cancelado')
+    ORDER BY l.data_vencimento ASC, l.created_at ASC
+  `;
+  return rows.map((r) => ({
+    id: r.id,
+    tipo: r.tipo,
+    categoria: r.categoria ?? null,
+    descricao: r.descricao,
+    valor: Number(r.valor),
+    status: r.status,
+    data_vencimento: r.data_vencimento,
+    data_pagamento: r.data_pagamento ?? null,
+    client_id: r.client_id ?? null,
+    client_name: r.client_name ?? null,
+    processo_tipo: r.processo_tipo ?? null,
+    remuneracao_id: r.remuneracao_id ?? null,
+    created_at: new Date(r.created_at).toLocaleDateString("pt-BR"),
+  }));
+}
+
 export async function getColaboradoresParaRelatorio(): Promise<
   ColaboradorOption[]
 > {

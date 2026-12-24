@@ -34,23 +34,6 @@ function fmt(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
-// buildReciboHtml monta o recibo via document.write numa janela same-origin
-// (tem acesso a cookies não-HttpOnly, window.opener, fetch autenticado) —
-// nome/CPF/telefone/cidade do cliente e descrição do lançamento vêm de
-// dados editáveis por qualquer usuário com clientes:editar ou
-// financeiro:criar/editar, então precisam ser escapados antes de entrar no
-// HTML, senão viram XSS armazenado disparado quando outro usuário emite o
-// recibo desse cliente.
-function escapeHtml(s: string | null | undefined): string {
-  if (!s) return "";
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 const STATUS_LABELS: Record<string, string> = {
   pendente: "Pendente",
   pago: "Pago",
@@ -1312,502 +1295,10 @@ function FluxoTab({ fluxo }: { fluxo: FluxoMensal[] }) {
 }
 
 // ── Recibo ao Cliente ─────────────────────────────────────────────────────────
-
-// Mesmos valores de pdf-config.ts (getTimbradoPaddingTop, em pt convertidos
-// pra mm) — quando há fundo timbrado, a faixa do cabeçalho desenhada na
-// imagem é bem mais alta que a margem configurada em Configurações
-// (pensada só pro texto sem fundo), senão o título do documento fica por
-// cima do desenho do timbrado.
-function getTimbradoPaddingTopMm(modeloTimbrado?: string): number {
-  const PT_PARA_MM = 25.4 / 72;
-  switch (modeloTimbrado) {
-    case "centralizado":
-      return 190 * PT_PARA_MM;
-    case "executivo":
-      return 148 * PT_PARA_MM;
-    case "compacto":
-      return 100 * PT_PARA_MM;
-    default:
-      return 158 * PT_PARA_MM; // classico
-  }
-}
-
-function montarCabecalhoDocumento(escritorio: EscritorioConfig) {
-  const contato = [escritorio.telefone, escritorio.email, escritorio.site]
-    .filter(Boolean)
-    .join(" | ");
-  const localizacao = [
-    escritorio.endereco,
-    escritorio.cidade && escritorio.estado
-      ? `${escritorio.cidade}/${escritorio.estado}`
-      : (escritorio.cidade ?? escritorio.estado ?? ""),
-  ]
-    .filter(Boolean)
-    .join(", ");
-
-  const hasFundo =
-    !!escritorio.fundo_timbrado_ativo &&
-    !!escritorio.fundo_timbrado &&
-    !escritorio.fundo_timbrado.startsWith("data:application/pdf");
-  // Na tela: position:fixed cobre a folha inteira como preview
-  // No print: o CSS injeta o timbrado como background-image do body (repete por página)
-  const fundoBgEl = hasFundo
-    ? `<img src="${escritorio.fundo_timbrado}" class="fundo-timbrado-screen" style="position:fixed;top:0;left:0;width:100%;height:100vh;z-index:-1;object-fit:cover;pointer-events:none;" alt="" />`
-    : "";
-
-  // Margens configuradas (mm)
-  const mt = hasFundo
-    ? getTimbradoPaddingTopMm(escritorio.modelo_timbrado)
-    : (escritorio.margem_topo ?? 25);
-  const mr = escritorio.margem_direita ?? 25;
-  const mb = escritorio.margem_inferior ?? 28;
-  const ml = escritorio.margem_esquerda ?? 25;
-
-  const logoHtml =
-    escritorio.logo_ativo && escritorio.logo_url
-      ? `<img src="${escritorio.logo_url}" alt="Logo" style="max-height:60px;max-width:120px;object-fit:contain;" />`
-      : `<div style="width:50px;height:50px;background:#1E3A8A;border-radius:6px;display:flex;align-items:center;justify-content:center;color:white;font-weight:bold;font-size:20px;">${escritorio.nome.charAt(0)}</div>`;
-
-  // Cabeçalho manual só quando não há fundo timbrado (o fundo já contém o timbrado)
-  const headerHtml = hasFundo
-    ? ""
-    : (() => {
-        const t = escritorio.modelo_timbrado;
-        if (t === "centralizado")
-          return `
-      <div style="text-align:center;padding-bottom:16px;">
-        <div style="display:flex;justify-content:center;margin-bottom:10px;">${logoHtml}</div>
-        <div style="font-size:18px;font-weight:700;color:#1E3A8A;letter-spacing:0.5px;">${escritorio.nome}</div>
-        ${escritorio.oab ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">OAB: ${escritorio.oab}</div>` : ""}
-        ${contato ? `<div style="font-size:10px;color:#94a3b8;margin-top:4px;">${contato}</div>` : ""}
-        ${localizacao ? `<div style="font-size:10px;color:#94a3b8;">${localizacao}</div>` : ""}
-        <div style="border-bottom:2px solid #1E3A8A;margin-top:14px;"></div>
-      </div>`;
-        if (t === "executivo")
-          return `
-      <div style="display:flex;align-items:flex-start;justify-content:space-between;padding-bottom:16px;">
-        <div>
-          <div style="font-size:20px;font-weight:700;color:#1E3A8A;">${escritorio.nome}</div>
-          ${escritorio.oab ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">OAB: ${escritorio.oab}</div>` : ""}
-          ${contato ? `<div style="font-size:10px;color:#94a3b8;margin-top:6px;">${contato}</div>` : ""}
-          ${localizacao ? `<div style="font-size:10px;color:#94a3b8;">${localizacao}</div>` : ""}
-        </div>
-        ${logoHtml}
-      </div>
-      <div style="border-bottom:2px solid #1E3A8A;"></div>`;
-        if (t === "compacto")
-          return `
-      <div style="background:#1E3A8A;padding:12px 0;display:flex;align-items:center;gap:14px;margin-bottom:8px;">
-        ${escritorio.logo_ativo && escritorio.logo_url ? `<img src="${escritorio.logo_url}" alt="Logo" style="max-height:36px;filter:brightness(0)invert(1);" />` : ""}
-        <div style="flex:1;">
-          <span style="font-size:15px;font-weight:700;color:white;">${escritorio.nome}</span>
-          ${escritorio.oab ? `<span style="font-size:10px;color:#93c5fd;margin-left:10px;">OAB: ${escritorio.oab}</span>` : ""}
-        </div>
-        <div style="font-size:10px;color:#bfdbfe;text-align:right;">${contato}</div>
-      </div>`;
-        // classico (default)
-        return `
-      <div style="display:flex;align-items:center;gap:16px;padding-bottom:16px;">
-        ${logoHtml}
-        <div style="flex:1;">
-          <div style="font-size:18px;font-weight:700;color:#1E3A8A;">${escritorio.nome}</div>
-          ${escritorio.oab ? `<div style="font-size:11px;color:#64748b;margin-top:1px;">OAB: ${escritorio.oab}${escritorio.cnpj ? ` &nbsp;·&nbsp; CNPJ: ${escritorio.cnpj}` : ""}</div>` : ""}
-          ${contato ? `<div style="font-size:10px;color:#94a3b8;margin-top:4px;">${contato}</div>` : ""}
-          ${localizacao ? `<div style="font-size:10px;color:#94a3b8;">${localizacao}</div>` : ""}
-        </div>
-      </div>
-      <div style="border-bottom:2px solid #1E3A8A;"></div>`;
-      })();
-
-  return { fundoBgEl, headerHtml, hasFundo, mt, mr, mb, ml };
-}
-
-function buildReciboHtml(
-  cliente: ClienteParaRecibo,
-  lancamentos: RelatorioLancamento[],
-  escritorio: EscritorioConfig,
-  periodo: string
-): string {
-  const totalPago = lancamentos
-    .filter((r) => r.status === "pago" && r.tipo === "entrada")
-    .reduce((s, r) => s + r.valor, 0);
-  const totalPendente = lancamentos
-    .filter((r) => r.status === "pendente" && r.tipo === "entrada")
-    .reduce((s, r) => s + r.valor, 0);
-  const totalDespesas = lancamentos
-    .filter((r) => r.tipo === "saida")
-    .reduce((s, r) => s + r.valor, 0);
-  const saldoDevedor = totalPendente;
-
-  const { fundoBgEl, headerHtml, hasFundo, mt, mr, mb, ml } =
-    montarCabecalhoDocumento(escritorio);
-
-  const rowsHtml = [...lancamentos]
-    .sort((a, b) => {
-      const [da, ma, ya] = a.data_vencimento.split("/");
-      const [db, mb, yb] = b.data_vencimento.split("/");
-      return (
-        new Date(`${ya}-${ma}-${da}T12:00:00`).getTime() -
-        new Date(`${yb}-${mb}-${db}T12:00:00`).getTime()
-      );
-    })
-    .map((r, idx) => {
-      const isPago = r.status === "pago";
-      const isCancelado = r.status === "cancelado";
-      const isEntrada = r.tipo === "entrada";
-      const valorColor = isEntrada ? "#15803d" : "#dc2626";
-      const rowBg = idx % 2 === 0 ? "transparent" : "#f8fafc";
-      const statusLabel = isPago
-        ? "Pago"
-        : isCancelado
-          ? "Desconto"
-          : "Pendente";
-      const statusBg = isPago ? "#dcfce7" : isCancelado ? "#fee2e2" : "#fef3c7";
-      const statusColor = isPago
-        ? "#166534"
-        : isCancelado
-          ? "#991b1b"
-          : "#92400e";
-      return `
-      <tr style="background:${rowBg};">
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;font-weight:600;">${r.data_vencimento}</td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;">
-          <span style="background:${isEntrada ? "#dcfce7" : "#fee2e2"};color:${isEntrada ? "#166534" : "#991b1b"};padding:2px 6px;border-radius:3px;font-size:8px;font-weight:700;letter-spacing:0.3px;">${isEntrada ? "Honorário" : "Despesa"}</span>
-        </td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.descricao)}${r.processo_tipo ? ` <span style="color:#64748b;font-size:9px;">(${escapeHtml(r.processo_tipo)})</span>` : ""}</td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;font-weight:700;text-align:right;color:${valorColor};">${isEntrada ? "" : "−"}${fmt(r.valor)}</td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;text-align:center;">
-          <span style="background:${statusBg};color:${statusColor};padding:2px 6px;border-radius:20px;font-size:8px;font-weight:700;">${statusLabel}</span>
-        </td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:${isPago ? "#374151" : "#94a3b8"};font-weight:${isPago ? "600" : "400"};">${r.data_pagamento ?? "—"}</td>
-      </tr>`;
-    })
-    .join("");
-
-  const today = new Date().toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "long",
-    year: "numeric",
-  });
-
-  return `<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8" />
-  <title>Demonstrativo — ${escapeHtml(cliente.name)}</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: 'Times New Roman', Times, serif; color: #1e293b; }
-
-    /* Cabeçalho da tabela repete em cada página impressa */
-    thead { display: table-header-group; }
-    /* Evita quebra de linha no meio de uma linha da tabela */
-    tbody tr { page-break-inside: avoid; break-inside: avoid; }
-    /* Evita quebrar o resumo/rodapé no meio */
-    .no-break { page-break-inside: avoid; break-inside: avoid; }
-
-    /* Visualização na tela: simula folha A4 com sombra */
-    @media screen {
-      body { background: #94a3b8; padding: 24px 0 48px; }
-      .page {
-        position: relative;
-        background: white;
-        width: 210mm;
-        min-height: 297mm;
-        margin: 0 auto;
-        padding: ${mt}mm ${mr}mm ${mb}mm ${ml}mm;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.25);
-      }
-      .no-print { margin-bottom: 20px; text-align: center; }
-    }
-
-    /* Impressão */
-    @media print {
-      /* O img de preview da tela é ocultado; o timbrado é aplicado como
-         background-image do body para aparecer em TODAS as páginas impressas */
-      .fundo-timbrado-screen { display: none !important; }
-      .no-print { display: none !important; }
-      body {
-        margin: 0; padding: 0;
-        ${hasFundo ? `background-image: url("${escritorio.fundo_timbrado}"); background-size: cover; background-repeat: no-repeat; background-attachment: fixed; -webkit-print-color-adjust: exact; print-color-adjust: exact;` : "background: transparent;"}
-      }
-      .page { width: 100%; padding: 0; background: transparent; }
-      @page { margin: ${mt}mm ${mr}mm ${mb}mm ${ml}mm; size: A4; }
-    }
-
-    .btn {
-      background: #1E3A8A; color: white; border: none;
-      padding: 10px 28px; border-radius: 6px; font-size: 14px;
-      cursor: pointer; font-family: Arial, sans-serif;
-    }
-    table { border-collapse: collapse; width: 100%; table-layout: fixed; }
-    col.col-data    { width: 72px; }
-    col.col-tipo    { width: 64px; }
-    col.col-desc    { width: auto; }
-    col.col-valor   { width: 82px; }
-    col.col-status  { width: 54px; }
-    col.col-pgto    { width: 72px; }
-  </style>
-</head>
-<body>
-  <div class="no-print">
-    <button class="btn" onclick="window.print()">🖨️ Imprimir / Salvar PDF</button>
-  </div>
-
-  <div class="page">
-    ${fundoBgEl}
-    ${headerHtml}
-
-    <div style="text-align:center;margin:${hasFundo ? "0 0 10px" : "10px 0"};padding-top:${hasFundo ? "0" : "8px"};">
-      <div style="font-size:13px;font-weight:700;letter-spacing:2px;color:#1E3A8A;text-transform:uppercase;border-bottom:2px solid #1E3A8A;display:inline-block;padding-bottom:3px;">Demonstrativo Financeiro</div>
-      <div style="font-size:10px;color:#64748b;margin-top:4px;">Referência: <strong>${periodo}</strong></div>
-    </div>
-
-    <div style="display:flex;gap:10px;margin-bottom:10px;">
-      <div style="flex:1;border:1px solid #e2e8f0;border-radius:5px;padding:8px 10px;">
-        <div style="font-size:8px;font-weight:700;text-transform:uppercase;color:#64748b;letter-spacing:1px;margin-bottom:4px;">Dados do Cliente</div>
-        <div style="font-size:13px;font-weight:700;color:#0f172a;">${escapeHtml(cliente.name)}</div>
-        <div style="font-size:10px;color:#374151;margin-top:1px;">${cliente.type === "PF" ? "CPF" : "CNPJ"}: ${escapeHtml(cliente.doc)}</div>
-        ${cliente.phone ? `<div style="font-size:10px;color:#374151;">${escapeHtml(cliente.phone)}</div>` : ""}
-        ${cliente.city ? `<div style="font-size:10px;color:#374151;">${escapeHtml(cliente.city)}${cliente.state ? `/${escapeHtml(cliente.state)}` : ""}</div>` : ""}
-        ${
-          cliente.menor_incapaz && cliente.responsavel_nome
-            ? `<div style="font-size:10px;color:#374151;margin-top:3px;padding-top:3px;border-top:1px dashed #e2e8f0;">Responsável: ${escapeHtml(cliente.responsavel_nome)}${cliente.responsavel_parentesco ? ` (${escapeHtml(cliente.responsavel_parentesco)})` : ""}${cliente.responsavel_cpf ? ` — CPF: ${escapeHtml(cliente.responsavel_cpf)}` : ""}</div>`
-            : ""
-        }
-      </div>
-      <div style="display:flex;flex-direction:column;gap:6px;min-width:140px;">
-        <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:5px;padding:7px 12px;text-align:center;">
-          <div style="font-size:8px;font-weight:700;color:#16a34a;text-transform:uppercase;letter-spacing:1px;">Total Pago</div>
-          <div style="font-size:14px;font-weight:700;color:#15803d;margin-top:1px;">${fmt(totalPago)}</div>
-        </div>
-        <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:5px;padding:7px 12px;text-align:center;">
-          <div style="font-size:8px;font-weight:700;color:#b45309;text-transform:uppercase;letter-spacing:1px;">Saldo Devedor</div>
-          <div style="font-size:14px;font-weight:700;color:#92400e;margin-top:1px;">${fmt(saldoDevedor)}</div>
-        </div>
-      </div>
-    </div>
-
-    <table>
-      <colgroup>
-        <col class="col-data" /><col class="col-tipo" /><col class="col-desc" />
-        <col class="col-valor" /><col class="col-status" /><col class="col-pgto" />
-      </colgroup>
-      <thead>
-        <tr style="background:#1E3A8A;color:white;">
-          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Vencimento</th>
-          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Tipo</th>
-          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Descrição</th>
-          <th style="padding:5px 8px;text-align:right;font-size:9px;font-weight:600;letter-spacing:0.5px;">Valor</th>
-          <th style="padding:5px 8px;text-align:center;font-size:9px;font-weight:600;letter-spacing:0.5px;">Status</th>
-          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Pagamento</th>
-        </tr>
-      </thead>
-      <tbody>${rowsHtml}</tbody>
-      <tfoot>
-        <tr style="background:#f1f5f9;border-top:2px solid #1E3A8A;">
-          <td colspan="3" style="padding:5px 8px;font-size:10px;font-weight:700;color:#0f172a;">${lancamentos.length} lançamento${lancamentos.length !== 1 ? "s" : ""}</td>
-          <td style="padding:5px 8px;text-align:right;font-size:12px;font-weight:700;color:#1E3A8A;">${fmt(lancamentos.filter((r) => r.tipo === "entrada").reduce((s, r) => s + r.valor, 0))}</td>
-          <td colspan="2"></td>
-        </tr>
-      </tfoot>
-    </table>
-
-    <div class="no-break" style="margin-top:10px;border:1px solid #e2e8f0;border-radius:5px;padding:8px 12px;">
-      <div style="font-size:8px;font-weight:700;text-transform:uppercase;color:#475569;letter-spacing:1px;margin-bottom:6px;">Resumo Financeiro</div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#374151;font-weight:500;">Honorários lançados</span><span style="font-size:10px;font-weight:700;color:#0f172a;">${fmt(lancamentos.filter((r) => r.tipo === "entrada").reduce((s, r) => s + r.valor, 0))}</span></div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#166534;font-weight:500;">Pagamentos recebidos</span><span style="font-size:10px;font-weight:700;color:#166534;">${fmt(lancamentos.filter((r) => r.tipo === "entrada" && r.status === "pago").reduce((s, r) => s + r.valor, 0))}</span></div>
-      ${(() => {
-        const totalDesconto = lancamentos
-          .filter((r) => r.tipo === "entrada" && r.status === "cancelado")
-          .reduce((s, r) => s + r.valor, 0);
-        return totalDesconto > 0
-          ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#991b1b;font-weight:500;">Desconto concedido</span><span style="font-size:10px;font-weight:700;color:#991b1b;">${fmt(totalDesconto)}</span></div>`
-          : "";
-      })()}
-      ${totalDespesas > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#991b1b;font-weight:500;">Despesas / Custos</span><span style="font-size:10px;font-weight:700;color:#991b1b;">${fmt(totalDespesas)}</span></div>` : ""}
-      <div style="border-top:2px solid #e2e8f0;margin:6px 0;"></div>
-      <div style="display:flex;justify-content:space-between;"><span style="font-size:11px;font-weight:700;color:#92400e;">Saldo devedor</span><span style="font-size:13px;font-weight:800;color:#92400e;">${fmt(saldoDevedor)}</span></div>
-    </div>
-
-    <div class="no-break" style="margin-top:18px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:flex-end;">
-      <div style="font-size:8px;color:#94a3b8;line-height:1.6;">
-        Documento gerado em ${today}<br/>
-        Este demonstrativo é meramente informativo.
-      </div>
-      <div style="text-align:center;">
-        <div style="border-top:1px solid #1e293b;width:190px;padding-top:4px;font-size:9px;color:#475569;line-height:1.5;">
-          ${escritorio.nome}${escritorio.oab ? `<br/>OAB ${escritorio.oab}` : ""}
-        </div>
-      </div>
-    </div>
-  </div>
-</body>
-</html>`;
-}
-
-function buildQuitacaoHtml(
-  cliente: ClienteParaRecibo,
-  lancamentos: RelatorioLancamento[],
-  escritorio: EscritorioConfig
-): string {
-  const itens = lancamentos.filter((r) => r.tipo === "entrada");
-  const totalCombinado = itens.reduce((s, r) => s + r.valor, 0);
-  const totalPago = itens
-    .filter((r) => r.status === "pago")
-    .reduce((s, r) => s + r.valor, 0);
-  const totalDesconto = itens
-    .filter((r) => r.status === "cancelado")
-    .reduce((s, r) => s + r.valor, 0);
-
-  const { fundoBgEl, headerHtml, hasFundo, mt, mr, mb, ml } =
-    montarCabecalhoDocumento(escritorio);
-
-  const cidade = escritorio.cidade || "____________________";
-  const estado = escritorio.estado ? `/${escritorio.estado}` : "";
-  const today = new Date().toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "long",
-    year: "numeric",
-  });
-
-  // O nome do cliente já aparece uma vez no texto da declaração — repeti-lo
-  // em toda linha da tabela (padrão de descrição usado ao lançar honorário)
-  // só deixa a coluna Descrição poluída e forçada a quebrar em 3 linhas.
-  const limparDescricao = (descricao: string): string => {
-    const semNome = descricao
-      .split(cliente.name)
-      .join("")
-      .replace(/—\s*—/g, "—") // nome tirado de entre dois "—" deixava "— —"
-      .replace(/^[\s—-]+|[\s—-]+$/g, "")
-      .trim();
-    return semNome || descricao;
-  };
-
-  const itensHtml = [...itens]
-    .sort((a, b) => {
-      const [da, ma, ya] = a.data_vencimento.split("/");
-      const [db, mb2, yb] = b.data_vencimento.split("/");
-      return (
-        new Date(`${ya}-${ma}-${da}T12:00:00`).getTime() -
-        new Date(`${yb}-${mb2}-${db}T12:00:00`).getTime()
-      );
-    })
-    .map(
-      (r, idx) => `
-      <tr style="background:${idx % 2 === 0 ? "transparent" : "#f8fafc"};">
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;">${r.data_pagamento ?? r.data_vencimento}</td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;">${escapeHtml(limparDescricao(r.descricao))}${r.processo_tipo ? ` <span style="color:#64748b;font-size:9px;">(${escapeHtml(r.processo_tipo)})</span>` : ""}</td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;text-align:center;">
-          <span style="background:${r.status === "pago" ? "#dcfce7" : "#fee2e2"};color:${r.status === "pago" ? "#166534" : "#991b1b"};padding:2px 6px;border-radius:20px;font-size:8px;font-weight:700;">${r.status === "pago" ? "Pago" : "Desconto"}</span>
-        </td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;font-weight:700;text-align:right;color:#0f172a;">${fmt(r.valor)}</td>
-      </tr>`
-    )
-    .join("");
-
-  // Mesma regra já aplicada nos modelos de documento: cliente menor/incapaz
-  // tem o responsável citado junto, sem substituí-lo como titular do recibo.
-  const identificacaoCliente =
-    cliente.menor_incapaz && cliente.responsavel_nome
-      ? `<strong>${escapeHtml(cliente.name)}</strong>, ${cliente.type === "PF" ? "CPF" : "CNPJ"} nº ${escapeHtml(cliente.doc)}, neste ato representado(a) por seu(sua) ${escapeHtml(cliente.responsavel_parentesco || "responsável legal")}, <strong>${escapeHtml(cliente.responsavel_nome)}</strong>${cliente.responsavel_cpf ? `, CPF nº ${escapeHtml(cliente.responsavel_cpf)}` : ""}`
-      : `<strong>${escapeHtml(cliente.name)}</strong>, ${cliente.type === "PF" ? "CPF" : "CNPJ"} nº ${escapeHtml(cliente.doc)}`;
-
-  return `<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8" />
-  <title>Recibo de Quitação — ${escapeHtml(cliente.name)}</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: 'Times New Roman', Times, serif; color: #1e293b; }
-    thead { display: table-header-group; }
-    tbody tr { page-break-inside: avoid; break-inside: avoid; }
-    .no-break { page-break-inside: avoid; break-inside: avoid; }
-
-    @media screen {
-      body { background: #94a3b8; padding: 24px 0 48px; }
-      .page {
-        position: relative;
-        background: white;
-        width: 210mm;
-        min-height: 297mm;
-        margin: 0 auto;
-        padding: ${mt}mm ${mr}mm ${mb}mm ${ml}mm;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.25);
-      }
-      .no-print { margin-bottom: 20px; text-align: center; }
-    }
-
-    @media print {
-      .fundo-timbrado-screen { display: none !important; }
-      .no-print { display: none !important; }
-      body {
-        margin: 0; padding: 0;
-        ${hasFundo ? `background-image: url("${escritorio.fundo_timbrado}"); background-size: cover; background-repeat: no-repeat; background-attachment: fixed; -webkit-print-color-adjust: exact; print-color-adjust: exact;` : "background: transparent;"}
-      }
-      .page { width: 100%; padding: 0; background: transparent; }
-      @page { margin: ${mt}mm ${mr}mm ${mb}mm ${ml}mm; size: A4; }
-    }
-
-    .btn {
-      background: #1E3A8A; color: white; border: none;
-      padding: 10px 28px; border-radius: 6px; font-size: 14px;
-      cursor: pointer; font-family: Arial, sans-serif;
-    }
-    table { border-collapse: collapse; width: 100%; table-layout: fixed; }
-  </style>
-</head>
-<body>
-  <div class="no-print">
-    <button class="btn" onclick="window.print()">🖨️ Imprimir / Salvar PDF</button>
-  </div>
-
-  <div class="page">
-    ${fundoBgEl}
-    ${headerHtml}
-
-    <div style="text-align:center;margin:${hasFundo ? "0 0 16px" : "14px 0"};padding-top:${hasFundo ? "0" : "8px"};">
-      <div style="font-size:13px;font-weight:700;letter-spacing:2px;color:#1E3A8A;text-transform:uppercase;border-bottom:2px solid #1E3A8A;display:inline-block;padding-bottom:3px;">Recibo de Quitação de Honorários</div>
-    </div>
-
-    <p style="font-size:12px;line-height:1.8;text-align:justify;margin-bottom:14px;">
-      ${escapeHtml(escritorio.nome)}${escritorio.oab ? `, inscrito(a) na OAB sob o nº ${escapeHtml(escritorio.oab)}` : ""}, declara, para os devidos fins, que recebeu de ${identificacaoCliente}, a quantia total de <strong>${fmt(totalPago)}</strong>${totalDesconto > 0 ? `, tendo concedido desconto de ${fmt(totalDesconto)} sobre o valor originalmente combinado de ${fmt(totalCombinado)},` : ""} referente aos honorários advocatícios discriminados abaixo, integralmente quitados.
-    </p>
-
-    <p style="font-size:12px;line-height:1.8;text-align:justify;margin-bottom:18px;">
-      Dá-se, por conseguinte, plena, geral e irrevogável quitação, não havendo mais nada a reclamar a este título.
-    </p>
-
-    <table class="no-break">
-      <colgroup>
-        <col style="width:62px" /><col style="width:auto" />
-        <col style="width:60px" /><col style="width:76px" />
-      </colgroup>
-      <thead>
-        <tr style="background:#1E3A8A;color:white;">
-          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Data</th>
-          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Descrição</th>
-          <th style="padding:5px 8px;text-align:center;font-size:9px;font-weight:600;letter-spacing:0.5px;">Situação</th>
-          <th style="padding:5px 8px;text-align:right;font-size:9px;font-weight:600;letter-spacing:0.5px;">Valor</th>
-        </tr>
-      </thead>
-      <tbody>${itensHtml}</tbody>
-    </table>
-
-    <div class="no-break" style="margin-top:40px;text-align:center;font-size:12px;">
-      ${escapeHtml(cidade)}${estado}, ${today}.
-    </div>
-
-    <div class="no-break" style="margin-top:60px;text-align:center;">
-      <div style="border-top:1px solid #1e293b;width:280px;margin:0 auto;padding-top:4px;font-size:11px;color:#475569;line-height:1.6;">
-        ${escapeHtml(escritorio.nome)}${escritorio.oab ? `<br/>OAB ${escapeHtml(escritorio.oab)}` : ""}
-      </div>
-    </div>
-  </div>
-</body>
-</html>`;
-}
+// Demonstrativo Financeiro e Recibo de Quitação são gerados como PDF de
+// verdade no servidor (ver /api/relatorios/recibo + src/lib/recibo-pdf.tsx,
+// mesmo pipeline react-pdf/pdf-lib já usado pelos Modelos) — o botão baixa o
+// arquivo pronto em vez de abrir uma aba pra imprimir.
 
 function ClienteBusca({
   clientes,
@@ -1918,6 +1409,36 @@ function ClienteBusca({
   );
 }
 
+// Baixa o PDF do recibo (gerado no servidor — ver /api/relatorios/recibo) e
+// dispara o download pelo navegador, mesmo padrão já usado em
+// gerar-documento-button.tsx. Retorna uma mensagem de erro, ou null se deu certo.
+async function baixarReciboPdf(
+  params: URLSearchParams,
+  filenameFallback: string
+): Promise<string | null> {
+  try {
+    const res = await fetch(`/api/relatorios/recibo?${params.toString()}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      return body.error ?? "Erro ao gerar o PDF.";
+    }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const disposition = res.headers.get("Content-Disposition") ?? "";
+    const match = disposition.match(/filename="(.+)"/);
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.download = match?.[1] ?? filenameFallback;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(objectUrl);
+    return null;
+  } catch {
+    return "Erro ao gerar o PDF.";
+  }
+}
+
 function ReciboTab({
   lancamentos,
   clientesComDados,
@@ -1928,6 +1449,10 @@ function ReciboTab({
   escritorio: EscritorioConfig;
 }) {
   const [clienteId, setClienteId] = useState("");
+  const [gerando, setGerando] = useState<"demonstrativo" | "quitacao" | null>(
+    null
+  );
+  const [erroGeracao, setErroGeracao] = useState<string | null>(null);
   const [periodoTipo, setPeriodoTipo] = useState<
     "mes" | "todos" | "personalizado"
   >("mes");
@@ -2013,13 +1538,17 @@ function ReciboTab({
     totalPendenteGeral === 0 &&
     totalPagoGeral > 0;
 
-  function handleImprimirQuitacao() {
+  async function handleBaixarQuitacao() {
     if (!cliente) return;
-    const html = buildQuitacaoHtml(cliente, lancamentosDoCliente, escritorio);
-    const win = window.open("", "_blank", "width=900,height=750");
-    if (!win) return;
-    win.document.write(html);
-    win.document.close();
+    setGerando("quitacao");
+    setErroGeracao(null);
+    const params = new URLSearchParams({ clienteId, tipo: "quitacao" });
+    const erro = await baixarReciboPdf(
+      params,
+      `Recibo_de_Quitacao_${cliente.name}.pdf`
+    );
+    if (erro) setErroGeracao(erro);
+    setGerando(null);
   }
 
   const totalPago = filtered
@@ -2032,13 +1561,26 @@ function ReciboTab({
     .filter((r) => r.tipo === "entrada")
     .reduce((s, r) => s + r.valor, 0);
 
-  function handleImprimir() {
+  async function handleBaixarDemonstrativo() {
     if (!cliente) return;
-    const html = buildReciboHtml(cliente, filtered, escritorio, periodo);
-    const win = window.open("", "_blank", "width=900,height=750");
-    if (!win) return;
-    win.document.write(html);
-    win.document.close();
+    setGerando("demonstrativo");
+    setErroGeracao(null);
+    const params = new URLSearchParams({
+      clienteId,
+      tipo: "demonstrativo",
+      periodoTipo,
+    });
+    if (periodoTipo === "mes") params.set("mesRef", mesRef);
+    if (periodoTipo === "personalizado") {
+      if (dataInicio) params.set("dataInicio", dataInicio);
+      if (dataFim) params.set("dataFim", dataFim);
+    }
+    const erro = await baixarReciboPdf(
+      params,
+      `Demonstrativo_Financeiro_${cliente.name}.pdf`
+    );
+    if (erro) setErroGeracao(erro);
+    setGerando(null);
   }
 
   return (
@@ -2105,25 +1647,35 @@ function ReciboTab({
             )}
 
             <button
-              onClick={handleImprimir}
-              disabled={filtered.length === 0}
+              onClick={handleBaixarDemonstrativo}
+              disabled={filtered.length === 0 || gerando !== null}
               className="flex h-9 items-center gap-2 rounded-lg bg-primary px-5 font-body text-sm font-semibold text-white transition-colors hover:bg-primary/90 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <PrinterIcon className="h-4 w-4" />
-              Gerar Recibo
+              {gerando === "demonstrativo"
+                ? "Gerando…"
+                : "Baixar Demonstrativo (PDF)"}
             </button>
 
             {quitacaoDisponivel && (
               <button
-                onClick={handleImprimirQuitacao}
-                className="flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-5 font-body text-sm font-semibold text-white transition-colors hover:bg-emerald-700 cursor-pointer"
+                onClick={handleBaixarQuitacao}
+                disabled={gerando !== null}
+                className="flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-5 font-body text-sm font-semibold text-white transition-colors hover:bg-emerald-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 title="Cliente sem saldo devedor — emite recibo de quitação total dos honorários"
               >
                 <PrinterIcon className="h-4 w-4" />
-                Recibo de Quitação
+                {gerando === "quitacao"
+                  ? "Gerando…"
+                  : "Baixar Recibo de Quitação (PDF)"}
               </button>
             )}
           </>
+        )}
+        {erroGeracao && (
+          <p className="w-full font-body text-xs font-semibold text-red-600">
+            {erroGeracao}
+          </p>
         )}
       </FilterBar>
 
@@ -2177,31 +1729,20 @@ function ReciboTab({
                   {filtered.length !== 1 ? "s" : ""}
                 </p>
                 {escritorio.fundo_timbrado_ativo &&
-                  escritorio.fundo_timbrado &&
-                  !escritorio.fundo_timbrado.startsWith(
-                    "data:application/pdf"
-                  ) && (
+                  escritorio.fundo_timbrado && (
                     <p className="font-body text-xs text-emerald-600 mt-1 flex items-center gap-1">
                       <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
-                      Papel timbrado cadastrado será aplicado na impressão
-                    </p>
-                  )}
-                {escritorio.fundo_timbrado_ativo &&
-                  escritorio.fundo_timbrado?.startsWith(
-                    "data:application/pdf"
-                  ) && (
-                    <p className="font-body text-xs text-amber-600 mt-1">
-                      Fundo em PDF: será impresso separadamente — use PNG/JPG
-                      para fundo automático.
+                      Papel timbrado cadastrado será aplicado no PDF
                     </p>
                   )}
               </div>
               <button
-                onClick={handleImprimir}
-                className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 font-body text-sm font-semibold text-white hover:bg-primary/90 transition-colors cursor-pointer"
+                onClick={handleBaixarDemonstrativo}
+                disabled={gerando !== null}
+                className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 font-body text-sm font-semibold text-white hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <PrinterIcon className="h-4 w-4" />
-                Abrir e Imprimir
+                {gerando === "demonstrativo" ? "Gerando…" : "Baixar PDF"}
               </button>
             </div>
 

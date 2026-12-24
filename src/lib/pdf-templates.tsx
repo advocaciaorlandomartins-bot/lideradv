@@ -103,7 +103,13 @@ export function lawyerName(config?: EscritorioConfig | null) {
 }
 export function lawyerOab(config?: EscritorioConfig | null) {
   if (config && !config.identificacao_ativo) return "OAB/SP";
-  return config?.oab ?? "OAB/SP";
+  if (!config?.oab) return "OAB/SP";
+  // oab (número) e oab_uf (estado) são colunas separadas — sem o UF, o
+  // número sozinho ("14381") aparecia sem nenhum prefixo "OAB", diferente
+  // do formato "OAB/UF nº" já usado em modelo-vars.ts pros advogados.
+  return config.oab_uf
+    ? `OAB/${config.oab_uf} ${config.oab}`
+    : `OAB ${config.oab}`;
 }
 
 // ── Procuração Ad Judicia ─────────────────────────────────────

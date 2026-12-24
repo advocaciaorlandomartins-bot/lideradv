@@ -53,7 +53,15 @@ export function ModeloPdfDoc({
   const nomeExibido = identificacaoAtiva
     ? (config?.nome ?? "Orlando Martins Advocacia")
     : "Orlando Martins Advocacia";
-  const oabExibida = identificacaoAtiva ? (config?.oab ?? null) : null;
+  // oab/oab_uf são colunas separadas — sem o UF, o número sozinho
+  // ("14381") aparecia sem nenhum prefixo "OAB", diferente do formato
+  // "OAB/UF nº" já usado em modelo-vars.ts pros advogados.
+  const oabExibida =
+    identificacaoAtiva && config?.oab
+      ? config.oab_uf
+        ? `OAB/${config.oab_uf} ${config.oab}`
+        : `OAB ${config.oab}`
+      : null;
 
   const paragraphs = conteudo
     .split(/\n{2,}/)

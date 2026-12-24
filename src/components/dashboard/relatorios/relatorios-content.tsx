@@ -191,6 +191,10 @@ function PaginationBar({
 
 interface Props {
   lancamentos: RelatorioLancamento[];
+  // Mesma origem de `lancamentos`, mas incluindo cancelados (desconto
+  // concedido) — só a aba Recibo usa; as outras continuam com `lancamentos`
+  // pra não misturar valor cancelado nos totais/extrato gerais.
+  lancamentosRecibo: RelatorioLancamento[];
   resumo: RelatorioResumo;
   remuneracoes: RelatorioRemuneracao[];
   fluxo: FluxoMensal[];
@@ -1428,9 +1432,21 @@ function buildReciboHtml(
     })
     .map((r, idx) => {
       const isPago = r.status === "pago";
+      const isCancelado = r.status === "cancelado";
       const isEntrada = r.tipo === "entrada";
       const valorColor = isEntrada ? "#15803d" : "#dc2626";
       const rowBg = idx % 2 === 0 ? "transparent" : "#f8fafc";
+      const statusLabel = isPago
+        ? "Pago"
+        : isCancelado
+          ? "Desconto"
+          : "Pendente";
+      const statusBg = isPago ? "#dcfce7" : isCancelado ? "#fee2e2" : "#fef3c7";
+      const statusColor = isPago
+        ? "#166534"
+        : isCancelado
+          ? "#991b1b"
+          : "#92400e";
       return `
       <tr style="background:${rowBg};">
         <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;font-weight:600;">${r.data_vencimento}</td>
@@ -1440,7 +1456,7 @@ function buildReciboHtml(
         <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.descricao)}${r.processo_tipo ? ` <span style="color:#64748b;font-size:9px;">(${escapeHtml(r.processo_tipo)})</span>` : ""}</td>
         <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;font-weight:700;text-align:right;color:${valorColor};">${isEntrada ? "" : "−"}${fmt(r.valor)}</td>
         <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;text-align:center;">
-          <span style="background:${isPago ? "#dcfce7" : "#fef3c7"};color:${isPago ? "#166534" : "#92400e"};padding:2px 6px;border-radius:20px;font-size:8px;font-weight:700;">${isPago ? "Pago" : "Pendente"}</span>
+          <span style="background:${statusBg};color:${statusColor};padding:2px 6px;border-radius:20px;font-size:8px;font-weight:700;">${statusLabel}</span>
         </td>
         <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:${isPago ? "#374151" : "#94a3b8"};font-weight:${isPago ? "600" : "400"};">${r.data_pagamento ?? "—"}</td>
       </tr>`;
@@ -1580,6 +1596,14 @@ function buildReciboHtml(
       <div style="font-size:8px;font-weight:700;text-transform:uppercase;color:#475569;letter-spacing:1px;margin-bottom:6px;">Resumo Financeiro</div>
       <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#374151;font-weight:500;">Honorários lançados</span><span style="font-size:10px;font-weight:700;color:#0f172a;">${fmt(lancamentos.filter((r) => r.tipo === "entrada").reduce((s, r) => s + r.valor, 0))}</span></div>
       <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#166534;font-weight:500;">Pagamentos recebidos</span><span style="font-size:10px;font-weight:700;color:#166534;">${fmt(lancamentos.filter((r) => r.tipo === "entrada" && r.status === "pago").reduce((s, r) => s + r.valor, 0))}</span></div>
+      ${(() => {
+        const totalDesconto = lancamentos
+          .filter((r) => r.tipo === "entrada" && r.status === "cancelado")
+          .reduce((s, r) => s + r.valor, 0);
+        return totalDesconto > 0
+          ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#991b1b;font-weight:500;">Desconto concedido</span><span style="font-size:10px;font-weight:700;color:#991b1b;">${fmt(totalDesconto)}</span></div>`
+          : "";
+      })()}
       ${totalDespesas > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span style="font-size:10px;color:#991b1b;font-weight:500;">Despesas / Custos</span><span style="font-size:10px;font-weight:700;color:#991b1b;">${fmt(totalDespesas)}</span></div>` : ""}
       <div style="border-top:2px solid #e2e8f0;margin:6px 0;"></div>
       <div style="display:flex;justify-content:space-between;"><span style="font-size:11px;font-weight:700;color:#92400e;">Saldo devedor</span><span style="font-size:13px;font-weight:800;color:#92400e;">${fmt(saldoDevedor)}</span></div>
@@ -2560,6 +2584,7 @@ function canSeeTab(
 
 export default function RelatoriosContent({
   lancamentos,
+  lancamentosRecibo,
   resumo,
   remuneracoes,
   fluxo,
@@ -2660,7 +2685,7 @@ export default function RelatoriosContent({
           {activeTab === "fluxo" && <FluxoTab fluxo={fluxo} />}
           {activeTab === "recibo" && (
             <ReciboTab
-              lancamentos={lancamentos}
+              lancamentos={lancamentosRecibo}
               clientesComDados={clientesComDados}
               escritorio={escritorio}
             />

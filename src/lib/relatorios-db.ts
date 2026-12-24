@@ -54,8 +54,14 @@ export async function getRelatorioLancamentos(filters: {
   dataFim?: string;
   tipo?: string;
   status?: string;
+  // Lançamentos cancelados ficam de fora por padrão porque a maioria dos
+  // relatórios (painel, extrato, fluxo) é sobre dinheiro que realmente
+  // circulou. O Recibo (aba Relatórios → Recibo) é a exceção: precisa ver o
+  // que foi cancelado como desconto pra mostrar isso no documento do
+  // cliente — ver getClientesParaRecibo/ReciboTab.
+  incluirCancelados?: boolean;
 }): Promise<RelatorioLancamento[]> {
-  const { dataInicio, dataFim, tipo, status } = filters;
+  const { dataInicio, dataFim, tipo, status, incluirCancelados } = filters;
   const rows = await sql`
     SELECT
       l.id::text,
@@ -74,7 +80,7 @@ export async function getRelatorioLancamentos(filters: {
     FROM lancamentos l
     LEFT JOIN clients   c ON c.id = l.client_id
     LEFT JOIN processos p ON p.id = l.processo_id
-    WHERE l.status != 'cancelado'
+    WHERE (${incluirCancelados ?? false} OR l.status != 'cancelado')
       AND (${dataInicio ?? null}::date IS NULL OR l.data_vencimento >= ${dataInicio ?? null}::date)
       AND (${dataFim ?? null}::date IS NULL    OR l.data_vencimento <= ${dataFim ?? null}::date)
       AND (${tipo ?? null}::text IS NULL        OR l.tipo = ${tipo ?? null}::text)

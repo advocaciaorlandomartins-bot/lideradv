@@ -41,6 +41,7 @@ export default async function RelatoriosPage() {
 
   const [
     lancamentos,
+    lancamentosRecibo,
     resumo,
     remuneracoes,
     fluxo,
@@ -50,6 +51,11 @@ export default async function RelatoriosPage() {
     juridico,
   ] = await Promise.all([
     podeVerLancamentos ? getRelatorioLancamentos({}) : Promise.resolve([]),
+    // Só o Recibo precisa ver lançamentos cancelados (desconto concedido) —
+    // ver comentário em getRelatorioLancamentos.
+    podeVerClientes
+      ? getRelatorioLancamentos({ incluirCancelados: true })
+      : Promise.resolve([]),
     getRelatorioResumo({}),
     podeVerFolha ? getRelatorioRemuneracoes({}) : Promise.resolve([]),
     // (resumo.total_remuneracoes é zerado abaixo quando !podeVerFolha — ver
@@ -78,6 +84,7 @@ export default async function RelatoriosPage() {
       </div>
       <RelatoriosContent
         lancamentos={lancamentos}
+        lancamentosRecibo={lancamentosRecibo}
         resumo={resumo}
         remuneracoes={remuneracoes}
         fluxo={fluxo}

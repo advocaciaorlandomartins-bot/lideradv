@@ -1313,6 +1313,25 @@ function FluxoTab({ fluxo }: { fluxo: FluxoMensal[] }) {
 
 // ── Recibo ao Cliente ─────────────────────────────────────────────────────────
 
+// Mesmos valores de pdf-config.ts (getTimbradoPaddingTop, em pt convertidos
+// pra mm) — quando há fundo timbrado, a faixa do cabeçalho desenhada na
+// imagem é bem mais alta que a margem configurada em Configurações
+// (pensada só pro texto sem fundo), senão o título do documento fica por
+// cima do desenho do timbrado.
+function getTimbradoPaddingTopMm(modeloTimbrado?: string): number {
+  const PT_PARA_MM = 25.4 / 72;
+  switch (modeloTimbrado) {
+    case "centralizado":
+      return 190 * PT_PARA_MM;
+    case "executivo":
+      return 148 * PT_PARA_MM;
+    case "compacto":
+      return 100 * PT_PARA_MM;
+    default:
+      return 158 * PT_PARA_MM; // classico
+  }
+}
+
 function montarCabecalhoDocumento(escritorio: EscritorioConfig) {
   const contato = [escritorio.telefone, escritorio.email, escritorio.site]
     .filter(Boolean)
@@ -1337,7 +1356,9 @@ function montarCabecalhoDocumento(escritorio: EscritorioConfig) {
     : "";
 
   // Margens configuradas (mm)
-  const mt = escritorio.margem_topo ?? 25;
+  const mt = hasFundo
+    ? getTimbradoPaddingTopMm(escritorio.modelo_timbrado)
+    : (escritorio.margem_topo ?? 25);
   const mr = escritorio.margem_direita ?? 25;
   const mb = escritorio.margem_inferior ?? 28;
   const ml = escritorio.margem_esquerda ?? 25;

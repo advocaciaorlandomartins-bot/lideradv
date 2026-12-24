@@ -384,11 +384,16 @@ export interface ClienteParaRecibo {
   city: string;
   state: string;
   type: string;
+  menor_incapaz: boolean;
+  responsavel_nome: string;
+  responsavel_cpf: string;
+  responsavel_parentesco: string;
 }
 
 export async function getClientesParaRecibo(): Promise<ClienteParaRecibo[]> {
   const rows = await sql`
-    SELECT id::text, name, doc, phone, city, state, type
+    SELECT id::text, name, doc, phone, city, state, type,
+           menor_incapaz, responsavel_nome, responsavel_cpf, responsavel_parentesco
     FROM clients
     WHERE deleted_at IS NULL
     ORDER BY name ASC
@@ -401,6 +406,10 @@ export async function getClientesParaRecibo(): Promise<ClienteParaRecibo[]> {
     city: r.city ?? "",
     state: r.state ?? "",
     type: r.type ?? "PF",
+    menor_incapaz: r.menor_incapaz ?? false,
+    responsavel_nome: r.responsavel_nome ?? "",
+    responsavel_cpf: r.responsavel_cpf ?? "",
+    responsavel_parentesco: r.responsavel_parentesco ?? "",
   }));
 }
 

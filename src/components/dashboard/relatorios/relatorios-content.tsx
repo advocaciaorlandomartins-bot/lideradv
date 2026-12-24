@@ -1621,6 +1621,18 @@ function buildQuitacaoHtml(
     year: "numeric",
   });
 
+  // O nome do cliente já aparece uma vez no texto da declaração — repeti-lo
+  // em toda linha da tabela (padrão de descrição usado ao lançar honorário)
+  // só deixa a coluna Descrição poluída e forçada a quebrar em 3 linhas.
+  const limparDescricao = (descricao: string): string => {
+    const semNome = descricao
+      .split(cliente.name)
+      .join("")
+      .replace(/^[\s—-]+|[\s—-]+$/g, "")
+      .trim();
+    return semNome || descricao;
+  };
+
   const itensHtml = [...itens]
     .sort((a, b) => {
       const [da, ma, ya] = a.data_vencimento.split("/");
@@ -1634,7 +1646,7 @@ function buildQuitacaoHtml(
       (r, idx) => `
       <tr style="background:${idx % 2 === 0 ? "transparent" : "#f8fafc"};">
         <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;">${r.data_pagamento ?? r.data_vencimento}</td>
-        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;">${escapeHtml(r.descricao)}${r.processo_tipo ? ` <span style="color:#64748b;font-size:9px;">(${escapeHtml(r.processo_tipo)})</span>` : ""}</td>
+        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;">${escapeHtml(limparDescricao(r.descricao))}${r.processo_tipo ? ` <span style="color:#64748b;font-size:9px;">(${escapeHtml(r.processo_tipo)})</span>` : ""}</td>
         <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;text-align:center;">
           <span style="background:${r.status === "pago" ? "#dcfce7" : "#fee2e2"};color:${r.status === "pago" ? "#166534" : "#991b1b"};padding:2px 6px;border-radius:20px;font-size:8px;font-weight:700;">${r.status === "pago" ? "Pago" : "Desconto"}</span>
         </td>
@@ -1642,6 +1654,13 @@ function buildQuitacaoHtml(
       </tr>`
     )
     .join("");
+
+  // Mesma regra já aplicada nos modelos de documento: cliente menor/incapaz
+  // tem o responsável citado junto, sem substituí-lo como titular do recibo.
+  const identificacaoCliente =
+    cliente.menor_incapaz && cliente.responsavel_nome
+      ? `<strong>${escapeHtml(cliente.name)}</strong>, ${cliente.type === "PF" ? "CPF" : "CNPJ"} nº ${escapeHtml(cliente.doc)}, neste ato representado(a) por seu(sua) ${escapeHtml(cliente.responsavel_parentesco || "responsável legal")}, <strong>${escapeHtml(cliente.responsavel_nome)}</strong>${cliente.responsavel_cpf ? `, CPF nº ${escapeHtml(cliente.responsavel_cpf)}` : ""}`
+      : `<strong>${escapeHtml(cliente.name)}</strong>, ${cliente.type === "PF" ? "CPF" : "CNPJ"} nº ${escapeHtml(cliente.doc)}`;
 
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -1702,7 +1721,7 @@ function buildQuitacaoHtml(
     </div>
 
     <p style="font-size:12px;line-height:1.8;text-align:justify;margin-bottom:14px;">
-      ${escapeHtml(escritorio.nome)}${escritorio.oab ? `, inscrito(a) na OAB sob o nº ${escapeHtml(escritorio.oab)}` : ""}, declara, para os devidos fins, que recebeu de <strong>${escapeHtml(cliente.name)}</strong>, ${cliente.type === "PF" ? "CPF" : "CNPJ"} nº ${escapeHtml(cliente.doc)}, a quantia total de <strong>${fmt(totalPago)}</strong>${totalDesconto > 0 ? `, tendo concedido desconto de ${fmt(totalDesconto)} sobre o valor originalmente combinado de ${fmt(totalCombinado)},` : ""} referente aos honorários advocatícios discriminados abaixo, integralmente quitados.
+      ${escapeHtml(escritorio.nome)}${escritorio.oab ? `, inscrito(a) na OAB sob o nº ${escapeHtml(escritorio.oab)}` : ""}, declara, para os devidos fins, que recebeu de ${identificacaoCliente}, a quantia total de <strong>${fmt(totalPago)}</strong>${totalDesconto > 0 ? `, tendo concedido desconto de ${fmt(totalDesconto)} sobre o valor originalmente combinado de ${fmt(totalCombinado)},` : ""} referente aos honorários advocatícios discriminados abaixo, integralmente quitados.
     </p>
 
     <p style="font-size:12px;line-height:1.8;text-align:justify;margin-bottom:18px;">
@@ -1710,6 +1729,10 @@ function buildQuitacaoHtml(
     </p>
 
     <table class="no-break">
+      <colgroup>
+        <col style="width:62px" /><col style="width:auto" />
+        <col style="width:60px" /><col style="width:76px" />
+      </colgroup>
       <thead>
         <tr style="background:#1E3A8A;color:white;">
           <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Data</th>

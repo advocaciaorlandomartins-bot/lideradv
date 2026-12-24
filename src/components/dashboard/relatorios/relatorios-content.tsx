@@ -1533,6 +1533,11 @@ function buildReciboHtml(
         <div style="font-size:10px;color:#374151;margin-top:1px;">${cliente.type === "PF" ? "CPF" : "CNPJ"}: ${escapeHtml(cliente.doc)}</div>
         ${cliente.phone ? `<div style="font-size:10px;color:#374151;">${escapeHtml(cliente.phone)}</div>` : ""}
         ${cliente.city ? `<div style="font-size:10px;color:#374151;">${escapeHtml(cliente.city)}${cliente.state ? `/${escapeHtml(cliente.state)}` : ""}</div>` : ""}
+        ${
+          cliente.menor_incapaz && cliente.responsavel_nome
+            ? `<div style="font-size:10px;color:#374151;margin-top:3px;padding-top:3px;border-top:1px dashed #e2e8f0;">Responsável: ${escapeHtml(cliente.responsavel_nome)}${cliente.responsavel_parentesco ? ` (${escapeHtml(cliente.responsavel_parentesco)})` : ""}${cliente.responsavel_cpf ? ` — CPF: ${escapeHtml(cliente.responsavel_cpf)}` : ""}</div>`
+            : ""
+        }
       </div>
       <div style="display:flex;flex-direction:column;gap:6px;min-width:140px;">
         <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:5px;padding:7px 12px;text-align:center;">

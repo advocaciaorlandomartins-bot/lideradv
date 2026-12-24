@@ -258,6 +258,8 @@ Monitoramento automático de publicações e intimações judiciais. 4 abas:
 
 ## RELATÓRIOS (menu: Sistema → Relatórios)
 - Relatórios financeiros: lançamentos, resumo, remunerações, fluxo mensal (12 meses), recibo por cliente, dados jurídicos
+- Aba "Recibo": escolhe o cliente, gera o "Demonstrativo Financeiro" (extrato com todos os lançamentos do período escolhido, pagos e pendentes, com saldo devedor) — é um extrato informativo, não um documento de quitação formal
+- No mesmo lugar, quando o cliente não tem mais nada pendente (saldo devedor zero em TODO o histórico dele, já pagou tudo — inclusive com desconto), aparece um segundo botão "Recibo de Quitação": documento formal dizendo que o escritório recebeu os honorários e dá plena e geral quitação, nada mais a receber — serve de comprovante pro cliente de que a dívida foi encerrada
 
 ## INTEGRAÇÕES (menu: Sistema → Integrações)
 - Cards com status (Configurado / Não configurado / Em breve / Conectado): Asaas (cobrança), E-mail Inbound, TramitaSign, WhatsApp (PrevBot), Google Calendar

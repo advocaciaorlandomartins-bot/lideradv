@@ -1309,23 +1309,7 @@ function FluxoTab({ fluxo }: { fluxo: FluxoMensal[] }) {
 
 // ── Recibo ao Cliente ─────────────────────────────────────────────────────────
 
-function buildReciboHtml(
-  cliente: ClienteParaRecibo,
-  lancamentos: RelatorioLancamento[],
-  escritorio: EscritorioConfig,
-  periodo: string
-): string {
-  const totalPago = lancamentos
-    .filter((r) => r.status === "pago" && r.tipo === "entrada")
-    .reduce((s, r) => s + r.valor, 0);
-  const totalPendente = lancamentos
-    .filter((r) => r.status === "pendente" && r.tipo === "entrada")
-    .reduce((s, r) => s + r.valor, 0);
-  const totalDespesas = lancamentos
-    .filter((r) => r.tipo === "saida")
-    .reduce((s, r) => s + r.valor, 0);
-  const saldoDevedor = totalPendente;
-
+function montarCabecalhoDocumento(escritorio: EscritorioConfig) {
   const contato = [escritorio.telefone, escritorio.email, escritorio.site]
     .filter(Boolean)
     .join(" | ");
@@ -1409,6 +1393,29 @@ function buildReciboHtml(
       </div>
       <div style="border-bottom:2px solid #1E3A8A;"></div>`;
       })();
+
+  return { fundoBgEl, headerHtml, hasFundo, mt, mr, mb, ml };
+}
+
+function buildReciboHtml(
+  cliente: ClienteParaRecibo,
+  lancamentos: RelatorioLancamento[],
+  escritorio: EscritorioConfig,
+  periodo: string
+): string {
+  const totalPago = lancamentos
+    .filter((r) => r.status === "pago" && r.tipo === "entrada")
+    .reduce((s, r) => s + r.valor, 0);
+  const totalPendente = lancamentos
+    .filter((r) => r.status === "pendente" && r.tipo === "entrada")
+    .reduce((s, r) => s + r.valor, 0);
+  const totalDespesas = lancamentos
+    .filter((r) => r.tipo === "saida")
+    .reduce((s, r) => s + r.valor, 0);
+  const saldoDevedor = totalPendente;
+
+  const { fundoBgEl, headerHtml, hasFundo, mt, mr, mb, ml } =
+    montarCabecalhoDocumento(escritorio);
 
   const rowsHtml = [...lancamentos]
     .sort((a, b) => {
@@ -1582,6 +1589,145 @@ function buildReciboHtml(
         <div style="border-top:1px solid #1e293b;width:190px;padding-top:4px;font-size:9px;color:#475569;line-height:1.5;">
           ${escritorio.nome}${escritorio.oab ? `<br/>OAB ${escritorio.oab}` : ""}
         </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+function buildQuitacaoHtml(
+  cliente: ClienteParaRecibo,
+  lancamentos: RelatorioLancamento[],
+  escritorio: EscritorioConfig
+): string {
+  const itens = lancamentos.filter((r) => r.tipo === "entrada");
+  const totalCombinado = itens.reduce((s, r) => s + r.valor, 0);
+  const totalPago = itens
+    .filter((r) => r.status === "pago")
+    .reduce((s, r) => s + r.valor, 0);
+  const totalDesconto = itens
+    .filter((r) => r.status === "cancelado")
+    .reduce((s, r) => s + r.valor, 0);
+
+  const { fundoBgEl, headerHtml, hasFundo, mt, mr, mb, ml } =
+    montarCabecalhoDocumento(escritorio);
+
+  const cidade = escritorio.cidade || "____________________";
+  const estado = escritorio.estado ? `/${escritorio.estado}` : "";
+  const today = new Date().toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+
+  const itensHtml = [...itens]
+    .sort((a, b) => {
+      const [da, ma, ya] = a.data_vencimento.split("/");
+      const [db, mb2, yb] = b.data_vencimento.split("/");
+      return (
+        new Date(`${ya}-${ma}-${da}T12:00:00`).getTime() -
+        new Date(`${yb}-${mb2}-${db}T12:00:00`).getTime()
+      );
+    })
+    .map(
+      (r, idx) => `
+      <tr style="background:${idx % 2 === 0 ? "transparent" : "#f8fafc"};">
+        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;">${r.data_pagamento ?? r.data_vencimento}</td>
+        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#0f172a;">${escapeHtml(r.descricao)}${r.processo_tipo ? ` <span style="color:#64748b;font-size:9px;">(${escapeHtml(r.processo_tipo)})</span>` : ""}</td>
+        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;text-align:center;">
+          <span style="background:${r.status === "pago" ? "#dcfce7" : "#fee2e2"};color:${r.status === "pago" ? "#166534" : "#991b1b"};padding:2px 6px;border-radius:20px;font-size:8px;font-weight:700;">${r.status === "pago" ? "Pago" : "Desconto"}</span>
+        </td>
+        <td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;font-weight:700;text-align:right;color:#0f172a;">${fmt(r.valor)}</td>
+      </tr>`
+    )
+    .join("");
+
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Recibo de Quitação — ${escapeHtml(cliente.name)}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Times New Roman', Times, serif; color: #1e293b; }
+    thead { display: table-header-group; }
+    tbody tr { page-break-inside: avoid; break-inside: avoid; }
+    .no-break { page-break-inside: avoid; break-inside: avoid; }
+
+    @media screen {
+      body { background: #94a3b8; padding: 24px 0 48px; }
+      .page {
+        position: relative;
+        background: white;
+        width: 210mm;
+        min-height: 297mm;
+        margin: 0 auto;
+        padding: ${mt}mm ${mr}mm ${mb}mm ${ml}mm;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+      }
+      .no-print { margin-bottom: 20px; text-align: center; }
+    }
+
+    @media print {
+      .fundo-timbrado-screen { display: none !important; }
+      .no-print { display: none !important; }
+      body {
+        margin: 0; padding: 0;
+        ${hasFundo ? `background-image: url("${escritorio.fundo_timbrado}"); background-size: cover; background-repeat: no-repeat; background-attachment: fixed; -webkit-print-color-adjust: exact; print-color-adjust: exact;` : "background: transparent;"}
+      }
+      .page { width: 100%; padding: 0; background: transparent; }
+      @page { margin: ${mt}mm ${mr}mm ${mb}mm ${ml}mm; size: A4; }
+    }
+
+    .btn {
+      background: #1E3A8A; color: white; border: none;
+      padding: 10px 28px; border-radius: 6px; font-size: 14px;
+      cursor: pointer; font-family: Arial, sans-serif;
+    }
+    table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+  </style>
+</head>
+<body>
+  <div class="no-print">
+    <button class="btn" onclick="window.print()">🖨️ Imprimir / Salvar PDF</button>
+  </div>
+
+  <div class="page">
+    ${fundoBgEl}
+    ${headerHtml}
+
+    <div style="text-align:center;margin:${hasFundo ? "0 0 16px" : "14px 0"};padding-top:${hasFundo ? "0" : "8px"};">
+      <div style="font-size:13px;font-weight:700;letter-spacing:2px;color:#1E3A8A;text-transform:uppercase;border-bottom:2px solid #1E3A8A;display:inline-block;padding-bottom:3px;">Recibo de Quitação de Honorários</div>
+    </div>
+
+    <p style="font-size:12px;line-height:1.8;text-align:justify;margin-bottom:14px;">
+      ${escapeHtml(escritorio.nome)}${escritorio.oab ? `, inscrito(a) na OAB sob o nº ${escapeHtml(escritorio.oab)}` : ""}, declara, para os devidos fins, que recebeu de <strong>${escapeHtml(cliente.name)}</strong>, ${cliente.type === "PF" ? "CPF" : "CNPJ"} nº ${escapeHtml(cliente.doc)}, a quantia total de <strong>${fmt(totalPago)}</strong>${totalDesconto > 0 ? `, tendo concedido desconto de ${fmt(totalDesconto)} sobre o valor originalmente combinado de ${fmt(totalCombinado)},` : ""} referente aos honorários advocatícios discriminados abaixo, integralmente quitados.
+    </p>
+
+    <p style="font-size:12px;line-height:1.8;text-align:justify;margin-bottom:18px;">
+      Dá-se, por conseguinte, plena, geral e irrevogável quitação, não havendo mais nada a reclamar a este título.
+    </p>
+
+    <table class="no-break">
+      <thead>
+        <tr style="background:#1E3A8A;color:white;">
+          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Data</th>
+          <th style="padding:5px 8px;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.5px;">Descrição</th>
+          <th style="padding:5px 8px;text-align:center;font-size:9px;font-weight:600;letter-spacing:0.5px;">Situação</th>
+          <th style="padding:5px 8px;text-align:right;font-size:9px;font-weight:600;letter-spacing:0.5px;">Valor</th>
+        </tr>
+      </thead>
+      <tbody>${itensHtml}</tbody>
+    </table>
+
+    <div class="no-break" style="margin-top:40px;text-align:center;font-size:12px;">
+      ${escapeHtml(cidade)}${estado}, ${today}.
+    </div>
+
+    <div class="no-break" style="margin-top:60px;text-align:center;">
+      <div style="border-top:1px solid #1e293b;width:280px;margin:0 auto;padding-top:4px;font-size:11px;color:#475569;line-height:1.6;">
+        ${escapeHtml(escritorio.nome)}${escritorio.oab ? `<br/>OAB ${escapeHtml(escritorio.oab)}` : ""}
       </div>
     </div>
   </div>
@@ -1771,6 +1917,37 @@ function ReciboTab({
         ? "Todo o período"
         : `${dataInicio ? new Date(dataInicio + "T12:00:00").toLocaleDateString("pt-BR") : "…"} a ${dataFim ? new Date(dataFim + "T12:00:00").toLocaleDateString("pt-BR") : "…"}`;
 
+  // Quitação total considera TODO o histórico do cliente, não só o período
+  // filtrado acima — só faz sentido emitir quando não resta nada pendente.
+  const lancamentosDoCliente = useMemo(
+    () =>
+      clienteId
+        ? lancamentos.filter(
+            (r) => r.client_id === clienteId && r.tipo === "entrada"
+          )
+        : [],
+    [lancamentos, clienteId]
+  );
+  const totalPendenteGeral = lancamentosDoCliente
+    .filter((r) => r.status === "pendente")
+    .reduce((s, r) => s + r.valor, 0);
+  const totalPagoGeral = lancamentosDoCliente
+    .filter((r) => r.status === "pago")
+    .reduce((s, r) => s + r.valor, 0);
+  const quitacaoDisponivel =
+    lancamentosDoCliente.length > 0 &&
+    totalPendenteGeral === 0 &&
+    totalPagoGeral > 0;
+
+  function handleImprimirQuitacao() {
+    if (!cliente) return;
+    const html = buildQuitacaoHtml(cliente, lancamentosDoCliente, escritorio);
+    const win = window.open("", "_blank", "width=900,height=750");
+    if (!win) return;
+    win.document.write(html);
+    win.document.close();
+  }
+
   const totalPago = filtered
     .filter((r) => r.status === "pago" && r.tipo === "entrada")
     .reduce((s, r) => s + r.valor, 0);
@@ -1861,6 +2038,17 @@ function ReciboTab({
               <PrinterIcon className="h-4 w-4" />
               Gerar Recibo
             </button>
+
+            {quitacaoDisponivel && (
+              <button
+                onClick={handleImprimirQuitacao}
+                className="flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-5 font-body text-sm font-semibold text-white transition-colors hover:bg-emerald-700 cursor-pointer"
+                title="Cliente sem saldo devedor — emite recibo de quitação total dos honorários"
+              >
+                <PrinterIcon className="h-4 w-4" />
+                Recibo de Quitação
+              </button>
+            )}
           </>
         )}
       </FilterBar>

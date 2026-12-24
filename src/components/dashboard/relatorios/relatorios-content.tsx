@@ -1657,6 +1657,7 @@ function buildQuitacaoHtml(
     const semNome = descricao
       .split(cliente.name)
       .join("")
+      .replace(/—\s*—/g, "—") // nome tirado de entre dois "—" deixava "— —"
       .replace(/^[\s—-]+|[\s—-]+$/g, "")
       .trim();
     return semNome || descricao;

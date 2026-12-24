@@ -66,6 +66,56 @@ function extrairValorPerCapita(texto: string | null): string {
 }
 
 /**
+ * Qualificação pronta pra usar em qualquer "EU, {{qualificacao}}, resido/
+ * declaro..." — nome, CPF e RG do próprio cliente e, quando ele é menor/
+ * incapaz com responsável cadastrado, acrescenta a qualificação do
+ * responsável também (parentesco, nome, CPF, RG), SEM substituir o cliente
+ * pelo responsável — o cliente continua sendo o declarante, só com a
+ * representação legal explícita no texto (mesmo padrão já usado na
+ * Declaração Conjunta de Autenticidade de Imagem do JEF, que já cita nome
+ * do menor + nome/CPF/RG do responsável). Sem isso, um cliente incapaz virava
+ * o único "declarante" de um documento sob pena do art. 299 do Código
+ * Penal, sem nenhuma menção a quem de fato responde por ele (achado real do
+ * Orlando em 24/12/2026, Declaração de Moradia gerada sem o responsável).
+ */
+export function montarQualificacaoCliente(
+  client: Pick<
+    ClientFull,
+    | "name"
+    | "doc"
+    | "rg"
+    | "menor_incapaz"
+    | "responsavel_nome"
+    | "responsavel_cpf"
+    | "responsavel_rg"
+    | "responsavel_parentesco"
+  >
+): string {
+  const partes = [
+    client.name,
+    client.doc ? `portador(a) do CPF nº ${client.doc}` : null,
+    client.rg ? `portador(a) do RG nº ${client.rg}` : null,
+  ].filter(Boolean);
+  let qualificacao = partes.join(", ");
+
+  if (client.menor_incapaz && client.responsavel_nome) {
+    const parentesco = client.responsavel_parentesco || "responsável legal";
+    const respPartes = [
+      client.responsavel_cpf
+        ? `portador(a) do CPF nº ${client.responsavel_cpf}`
+        : null,
+      client.responsavel_rg
+        ? `portador(a) do RG nº ${client.responsavel_rg}`
+        : null,
+    ].filter(Boolean);
+    qualificacao += `, neste ato representado(a) por seu(sua) ${parentesco}, ${client.responsavel_nome}${
+      respPartes.length ? `, ${respPartes.join(", ")}` : ""
+    }`;
+  }
+  return qualificacao;
+}
+
+/**
  * Mapa {{variavel}} → valor, usado tanto na geração de PDF (gerar-modelo)
  * quanto na geração de HTML pra assinatura (Assinaturas) — mesma fonte de
  * dados, pra não haver divergência entre o que o cliente vê no PDF e o que
@@ -138,6 +188,7 @@ export function buildModeloVars(
     "{{responsavel_telefone}}": client.responsavel_telefone ?? "",
     "{{responsavel_email}}": client.responsavel_email ?? "",
     "{{responsavel_parentesco}}": client.responsavel_parentesco ?? "",
+    "{{qualificacao}}": montarQualificacaoCliente(client),
     "{{renda_familiar_per_capita}}": client.renda_familiar_per_capita ?? "",
     ...membrosVars,
     // Respostas de perguntas_extras já salvas antes pra esse cliente (ex:

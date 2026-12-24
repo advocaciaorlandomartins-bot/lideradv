@@ -315,10 +315,17 @@ function PagamentoParcialModal({
   clienteId: string;
   pendingItems: ContaClienteItem[];
   onClose: () => void;
-  onConfirm: (ids: string[], valorPago: number, clienteId: string) => void;
+  onConfirm: (
+    ids: string[],
+    valorPago: number,
+    clienteId: string,
+    desconto: boolean,
+    idsDesconto: string[]
+  ) => void;
   isPending: boolean;
 }) {
   const [rawInput, setRawInput] = useState("");
+  const [desconto, setDesconto] = useState(false);
   const valorPago = parseMoneyInput(rawInput);
   const totalPendente = pendingItems.reduce((s, i) => s + i.valor, 0);
   const valorEfetivo = Math.min(valorPago, totalPendente);
@@ -411,27 +418,50 @@ function PagamentoParcialModal({
                       )}
                       {d.status === "parcial" && (
                         <p className="font-body text-xs text-amber-700 mt-0.5">
-                          {fmt(d.valorPago)} pago · {fmt(d.restante)} fica
-                          pendente
+                          {fmt(d.valorPago)} pago ·{" "}
+                          {desconto
+                            ? `${fmt(d.restante)} de desconto`
+                            : `${fmt(d.restante)} fica pendente`}
                         </p>
                       )}
                       {d.status === "sem_alteracao" && (
                         <p className="font-body text-xs text-muted mt-0.5">
-                          Sem alteração — {fmt(d.valorOriginal)} pendentes
+                          {desconto
+                            ? `${fmt(d.valorOriginal)} de desconto — sem cobrança`
+                            : `Sem alteração — ${fmt(d.valorOriginal)} pendentes`}
                         </p>
                       )}
                     </div>
                   </div>
                 ))}
               </div>
+              {saldoApos > 0 && (
+                <label className="flex items-start gap-2 border-t border-border bg-amber-50/60 px-4 py-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={desconto}
+                    onChange={(e) => setDesconto(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 cursor-pointer rounded border-border text-primary focus:ring-primary"
+                  />
+                  <span className="font-body text-xs text-fg">
+                    <span className="font-semibold">Desconto no restante</span>{" "}
+                    — o que não foi pago ({fmt(saldoApos)}) vira desconto e não
+                    fica como dívida pendente do cliente.
+                  </span>
+                </label>
+              )}
               <div className="border-t border-border bg-slate-50 px-4 py-3 flex items-center justify-between">
                 <span className="font-body text-xs text-muted">
                   Saldo após confirmação
                 </span>
                 <span
-                  className={`font-body text-sm font-semibold ${saldoApos > 0 ? "text-red-600" : "text-emerald-700"}`}
+                  className={`font-body text-sm font-semibold ${saldoApos > 0 && !desconto ? "text-red-600" : "text-emerald-700"}`}
                 >
-                  {saldoApos > 0 ? fmt(saldoApos) : "Quitado"}
+                  {saldoApos > 0
+                    ? desconto
+                      ? `Quitado (desconto de ${fmt(saldoApos)})`
+                      : fmt(saldoApos)
+                    : "Quitado"}
                 </span>
               </div>
             </div>
@@ -453,11 +483,18 @@ function PagamentoParcialModal({
               const ids = dist
                 .filter((d) => d.status !== "sem_alteracao")
                 .map((d) => d.id);
-              onConfirm(ids, valorEfetivo, clienteId);
+              const idsDesconto = dist
+                .filter((d) => d.status === "sem_alteracao")
+                .map((d) => d.id);
+              onConfirm(ids, valorEfetivo, clienteId, desconto, idsDesconto);
             }}
             className="rounded-lg bg-primary px-4 py-2 font-body text-sm font-semibold text-white hover:bg-primary/90 transition-colors disabled:opacity-50 cursor-pointer"
           >
-            {isPending ? "Processando…" : "Confirmar pagamento"}
+            {isPending
+              ? "Processando…"
+              : desconto && saldoApos > 0
+                ? "Confirmar pagamento com desconto"
+                : "Confirmar pagamento"}
           </button>
         </div>
       </div>
@@ -1023,13 +1060,17 @@ export default function ReceberContent({
   function handlePagamentoPorValor(
     ids: string[],
     valorPago: number,
-    clienteId: string
+    clienteId: string,
+    desconto: boolean,
+    idsDesconto: string[]
   ) {
     startTransition(async () => {
       const result = await pagamentoParcialAction({
         ids,
         valorPago,
         clientId: clienteId,
+        desconto,
+        idsDesconto,
       });
       if (result?.error) {
         alert(result.error);
@@ -1144,7 +1185,7 @@ export default function ReceberContent({
             escolha N parcelas
             <br />
             <span className="font-semibold text-fg">Pgto. por Valor</span> —
-            informe o valor pago
+            informe o valor pago (tem opção de marcar o restante como desconto)
             <br />
             <span className="font-semibold text-fg">Checkboxes</span> — seleção
             livre em lote

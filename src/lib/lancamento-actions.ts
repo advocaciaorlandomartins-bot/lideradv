@@ -1213,6 +1213,14 @@ export async function pagamentoParcialAction(opts: {
   ids: string[];
   valorPago: number;
   clientId: string;
+  /** Quando true, o que sobra (a parcela parcial + `idsDesconto`) vira
+   * desconto — fica 'cancelado' em vez de uma nova dívida 'pendente' —
+   * em vez de ficar pendente pro cliente pagar depois. */
+  desconto?: boolean;
+  /** Parcelas que o valor pago nem chegou a tocar (sobraram inteiras) — só
+   * usado quando `desconto` é true, pra também quitá-las por desconto em
+   * vez de deixá-las paradas como pendentes. */
+  idsDesconto?: string[];
 }): Promise<{ error?: string }> {
   const session = await getSession();
   if (!session || !hasPermission(session, "financeiro", "editar"))
@@ -1301,17 +1309,41 @@ export async function pagamentoParcialAction(opts: {
              status, data_vencimento, grupo_parcelas, observacoes)
           VALUES
             (${row.tipo}, ${row.categoria ?? null},
-             ${String(row.descricao) + " — saldo restante"},
+             ${String(row.descricao) + (opts.desconto ? " — desconto concedido" : " — saldo restante")},
              ${restante},
              ${opts.clientId}::uuid,
              ${row.processo_id ? row.processo_id : null}::uuid,
-             'pendente',
+             ${opts.desconto ? "cancelado" : "pendente"},
              ${row.data_vencimento ?? todayBR()}::date,
              ${row.grupo_parcelas ? row.grupo_parcelas : null}::uuid,
-             'Gerado automaticamente por pagamento parcial')
+             ${opts.desconto ? "Desconto concedido ao cliente no pagamento." : "Gerado automaticamente por pagamento parcial"})
         `;
 
         remaining = 0;
+      }
+    }
+
+    // Parcelas que o pagamento nem chegou a tocar — só entram aqui quando o
+    // escritório marcou "desconto no restante": viram desconto também, em
+    // vez de ficarem paradas como dívida pendente pro cliente.
+    if (opts.desconto && opts.idsDesconto?.length) {
+      const descontoRows = await sql`
+        UPDATE lancamentos
+        SET status = 'cancelado',
+            descricao = descricao || ' — desconto concedido',
+            observacoes = 'Desconto concedido ao cliente no pagamento.'
+        WHERE id = ANY(${opts.idsDesconto}::uuid[])
+          AND status = 'pendente'
+        RETURNING id::text, remuneracao_id
+      `;
+      for (const row of descontoRows) {
+        if (row.remuneracao_id) {
+          await sql`
+            DELETE FROM remuneracoes
+            WHERE id = ${row.remuneracao_id}::uuid AND status = 'pendente'
+          `.catch(() => null);
+        }
+        await cancelarLembretesLancamento(String(row.id)).catch(() => null);
       }
     }
 
